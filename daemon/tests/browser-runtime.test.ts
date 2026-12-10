@@ -5,14 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { assertPatchedChromium, fingerprintSeedArg, parseChromiumVersion } from '../src/browser-runtime.js';
 
 describe('Chromium version floor', () => {
-  it('rejects builds older than 156.0.8078.73', () => {
-    for (const version of ['145.0.7632.109', '155.0.8059.39', '156.0.8078.47', '156.0.8078.72']) {
-      expect(() => assertPatchedChromium('/bin/chrome', version), version).toThrow(/CVE-2026-118306/);
+  it('rejects builds older than 159.0.8154.58', () => {
+    for (const version of ['145.0.7632.109', '155.0.8059.39', '156.0.8078.47', '156.0.8078.73', '158.0.8127.36', '159.0.8154.57']) {
+      expect(() => assertPatchedChromium('/bin/chrome', version), version).toThrow(/CVE-2026-147933/);
     }
   });
 
   it('accepts the fixed build and newer, comparing numerically', () => {
-    for (const version of ['156.0.8078.73', '156.0.8078.80', '156.0.8100.0', '157.0.1.0', '1000.0.0.0']) {
+    for (const version of ['159.0.8154.58', '159.0.8154.59', '159.0.8200.0', '160.0.1.0', '1000.0.0.0']) {
       expect(assertPatchedChromium('/bin/chrome', version)).toBe(version);
     }
   });

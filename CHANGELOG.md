@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Raise the Chromium floor to 159.0.8154.58 for the December 8 Chrome Stable
+  security update, including CVE-2026-147933. System Chrome continues to run
+  with its sandbox enabled. The current CloakBrowser Pro build, 158.0.8127.36.1,
+  falls below the floor.
+- Upgrade CloakBrowser to 0.8.0, Playwright Core to 1.65.2, ws to 8.23.2,
+  tar to 8.1.7, Vitest to 5.1.2, and Node 22 types to 22.20.8. Translate
+  viewport options to browser window dimensions for CloakBrowser 0.8.0.
+- Upgrade the Go baseline to 1.27.5, refresh Go modules, and update setup-go
+  to 7.1.0 and setup-node to 7.2.0 in CI.
+
 - Security (CVE-2026-118306, -118331, -118344, -118348): launch the installed
   Google Chrome, or `--executable-path`, with the Chromium sandbox on, and
   refuse any browser older than Chromium 156.0.8078.73. CloakBrowser's

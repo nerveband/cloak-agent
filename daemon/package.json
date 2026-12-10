@@ -14,20 +14,20 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
-    "cloakbrowser": "0.7.0",
-    "playwright-core": "1.64.1",
+    "cloakbrowser": "0.8.0",
+    "playwright-core": "1.65.2",
     "pngjs": "7.0.0",
-    "ws": "8.22.0",
+    "ws": "8.23.2",
     "zod": "4.6.7"
   },
   "overrides": {
-    "tar": "7.5.22"
+    "tar": "8.1.7"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.8",
     "@types/pngjs": "6.0.5",
     "@types/ws": "8.18.2",
     "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "vitest": "5.1.2"
   }
 }

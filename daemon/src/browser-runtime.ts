@@ -3,14 +3,14 @@
 // cloak-agent never downloads a browser. It launches the installed Google Chrome,
 // or the binary named by --executable-path / CLOAK_AGENT_EXECUTABLE_PATH (for
 // example a CloakBrowser build), and refuses any binary older than the Chromium
-// release that fixed CVE-2026-118306 (sandbox escape) and its companions.
+// stable release selected for the current desktop security floor.
 
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-/** First Chromium release with the fixes for CVE-2026-118306/-118331/-118344/-118348. */
-export const MIN_CHROMIUM_VERSION = '156.0.8078.73';
+/** December 8, 2026 Chrome Stable security baseline (including CVE-2026-147933). */
+export const MIN_CHROMIUM_VERSION = '159.0.8154.58';
 
 const SEED_FILE = '.cloakbrowser-seed';
 const SEED_MIN = 10000;
@@ -91,7 +91,7 @@ export function assertPatchedChromium(executable: string, version = readChromium
   if (compareChromiumVersions(version, MIN_CHROMIUM_VERSION) < 0) {
     throw new Error(
       `${executable} is Chromium ${version}, older than ${MIN_CHROMIUM_VERSION} ` +
-      '(CVE-2026-118306 sandbox escape). Update the browser or point --executable-path at a patched build.',
+      '(security baseline for CVE-2026-147933 and other fixes). Update the browser or point --executable-path at a patched build.',
     );
   }
   return version;

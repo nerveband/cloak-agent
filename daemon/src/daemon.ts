@@ -268,11 +268,15 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         if (!command.dryRun && !browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
           try {
             const launchOpts = buildAutoLaunchOptions();
-            await executeCommand(browserManager, {
+            const launchResult = await executeCommand(browserManager, {
               id: command.id,
               action: 'launch' as const,
               ...launchOpts,
             } as any);
+            if (!launchResult.ok) {
+              socket.write(serializeResponse(launchResult) + '\n');
+              continue;
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             const resp = errorResponse(command.id, `Auto-launch failed: ${msg}`);

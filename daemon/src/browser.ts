@@ -157,6 +157,9 @@ export class BrowserManager {
     if (options.caCert && options.ignoreHTTPSErrors) {
       throw new Error('--ca-cert cannot be combined with --ignore-https-errors');
     }
+    if (options.args?.some(arg => arg.split('=')[0] === '--no-sandbox')) {
+      throw new Error('Cannot launch Chromium with --no-sandbox.');
+    }
     if (this.isLaunched()) {
       await this.close({ preserveLaunchOptions: true });
     }
@@ -179,9 +182,13 @@ export class BrowserManager {
         const flag = `--enable-features=${[...features].join(',')}`;
         if (index < 0) args.push(flag); else args[index] = flag;
       }
-      const viewport = options.viewport ?? { width: 1920, height: 947 };
+      const { viewport: contextViewport, ...rawContextOptions } = options.contextOptions ?? {};
+      const viewport = options.viewport ?? contextViewport ?? { width: 1920, height: 947 };
+      if (!args.some(arg => arg.split('=')[0] === '--window-size')) {
+        args.push(`--window-size=${viewport.width},${viewport.height}`);
+      }
       const contextOptions: BrowserContextOptions = {
-        ...(options.contextOptions ?? {}),
+        ...rawContextOptions,
         ...(options.storageState ? { storageState: options.storageState } : {}),
         ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
       };
@@ -204,7 +211,6 @@ export class BrowserManager {
         locale: options.locale,
         timezone: options.timezone,
         userAgent: options.userAgent,
-        viewport,
         proxy: options.proxy,
         geoip: options.geoip,
         extensionPaths: options.extensionPaths,

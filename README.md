@@ -23,13 +23,13 @@ Two processes, one job:
 1. **Go CLI** (this binary) — parses your command, sends JSON over a Unix socket, prints the response. Sub-millisecond overhead.
 2. **Node.js daemon** (runs in background) — manages the stealth Chromium browser via Playwright. Starts automatically on first command, stays alive between commands.
 
-The daemon drives the installed Google Chrome with its sandbox on, through CloakBrowser's Playwright wrapper. It never downloads a browser, and it refuses any Chromium older than `156.0.8078.73` (the fix for CVE-2026-118306, a sandbox escape, and its companion CVEs). To use CloakBrowser's source-patched stealth Chromium, pass `--executable-path` (or `CLOAK_AGENT_EXECUTABLE_PATH`) to a CloakBrowser build at or above that version; its fingerprint flags (GPU, screen size, hardware profile, timezone) then apply at the binary level. Stock Chrome ignores them.
+The daemon drives the installed Google Chrome with its sandbox on, through CloakBrowser's Playwright wrapper. It never downloads a browser, and it refuses any Chromium older than `159.0.8154.58` (the December 8 Chrome Stable update with fixes for CVE-2026-147933 and other vulnerabilities). To use CloakBrowser's source-patched stealth Chromium, pass `--executable-path` (or `CLOAK_AGENT_EXECUTABLE_PATH`) to a CloakBrowser build at or above that version; its fingerprint flags (GPU, screen size, hardware profile, timezone) then apply at the binary level. Stock Chrome ignores them.
 
 ## Install
 
 ### Prerequisites
 
-- Go 1.26.10+
+- Go 1.27.5+
 - Node.js 22.12+
 - npm
 
@@ -79,15 +79,17 @@ profiles and config roots removed as well.
 
 Current runtime baseline (locked in `daemon/package-lock.json`):
 
-- `cloakbrowser` `0.7.0` for the launch wrapper (stealth flags, humanize, geoip). Its binary download is disabled.
-- `playwright-core` `1.64.1` for browser control.
-- `ws` `8.22.0` for the optional CDP-backed local viewport stream server.
+- `cloakbrowser` `0.8.0` for the launch wrapper (stealth flags, humanize, geoip). Its binary download is disabled.
+- `playwright-core` `1.65.2` for browser control.
+- `ws` `8.23.2` for the optional CDP-backed local viewport stream server.
 
-As of 2026-11-03 no CloakBrowser build meets the `156.0.8078.73` floor: the
-keyless macOS build is Chromium `145.0.7632.109.2`, Pro stable is
-`155.0.8059.39`, and the Pro preview channel is `156.0.8078.47`. cloak-agent
-therefore runs on Google Chrome until upstream ships a patched build.
-WebMCP is capability-dependent, not license-dependent.
+As of 2026-12-10, the latest CloakBrowser release is the Pro build
+`158.0.8127.36.1`, below the `159.0.8154.58` floor. Use a current Stable
+Google Chrome. WebMCP availability depends on the installed browser.
+
+CloakBrowser 0.8.0 sizes the browser window instead of emulating a viewport.
+The CLI's `--viewport WxH` flag now sets the window size. An explicit
+`--arg --window-size=W,H` takes precedence.
 
 ## Quick start
 
@@ -217,8 +219,7 @@ cloak-agent webmcp call tool_name '{"value":"example"}' --timeout 10000
 cloak-agent webmcp list --frame '#tool-frame'
 ```
 
-Opt-in flags expose experimental browser APIs where supported. Stock Google
-Chrome 156 does not expose WebMCP, so `webmcp` commands report it unsupported there. Secure contexts are required.
+Opt-in flags expose experimental browser APIs where supported. The `webmcp` commands report when the installed browser lacks WebMCP. Secure contexts are required.
 Calls target the active frame unless `--frame main` or an iframe selector is given.
 Inputs are limited to 1 MiB and outputs to 2 MiB. Timeout requests cancellation,
 but a tool may already have performed side effects. Tool metadata/results are
@@ -483,7 +484,7 @@ JSON errors include `code`, `message`, `hint`, and `retryable`.
 - Daemon startup failure: run `cloak-agent --output json daemon status` and `cloak-agent --output json daemon logs` to inspect the socket path, pid file, and latest log output.
 - Install/runtime mismatch: run `cloak-agent --output json doctor`.
 - Runtime uncertainty: `doctor` includes daemon runtime proof when available, including active page, tabs, and context count.
-- Browser missing or refused: install or update Google Chrome, or pass `--executable-path` to a Chromium build at or above `156.0.8078.73`.
+- Browser missing or refused: install or update Google Chrome, or pass `--executable-path` to a Chromium build at or above `159.0.8154.58`.
 - Working from a source checkout: the repo-built `./cloak-agent` now resolves `daemon/dist/daemon.js` from the checkout itself, so smoke tests and local development use the current code instead of an older installed daemon copy.
 - Viewport stream clients can read the local WebSocket port from `cloak-agent --output json doctor` (`streamPort`) or `~/.cloak-agent/<session>.stream`.
 
