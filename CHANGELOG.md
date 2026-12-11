@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add managed browser state files with list, count summaries, rename and
+  cleanup. Named state files use the same cookie and storage replay as explicit
+  paths.
+- Add HAR recording with selectable response bodies and private output files.
+- Add frame-aware semantic and positional locators, touch taps, select by label
+  or value, and multiple option selection. Support explicit tab listing and
+  closing tabs by numeric index.
+- Add link destinations to interactive snapshots with `--urls` and preserve
+  literal option-looking text after `--`.
+
 - Capture all matching snapshot scopes and keep each element's ref stable.
   Scope cookie reads by URL and preserve cookie attributes on writes.
 - Save a download by clicking a ref or wait for a download already in progress.

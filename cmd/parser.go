@@ -40,6 +40,11 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--":
+			if len(rest) == 0 {
+				return gf, append(rest, args[i+1:]...)
+			}
+			return gf, append(rest, args[i:]...)
 		case "--session":
 			if i+1 < len(args) {
 				gf.Session = args[i+1]
@@ -184,7 +189,9 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				m["delta"] = true
 			case "--full":
 				m["full"] = true
-			case "-d", "--max-depth":
+			case "-u", "--urls":
+				m["urls"] = true
+			case "-d", "--depth", "--max-depth":
 				if i+1 >= len(rest) {
 					return nil, fmt.Errorf("snapshot requires a depth")
 				}
@@ -251,12 +258,18 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		return command, nil
 
 	case "fill":
+		if len(rest) > 1 && rest[1] == "--" && len(rest) > 2 {
+			rest = append([]string{rest[0]}, rest[2:]...)
+		}
 		if len(rest) < 2 {
 			return nil, fmt.Errorf("fill requires a selector and a value")
 		}
 		return map[string]interface{}{"action": "fill", "selector": rest[0], "value": rest[1]}, nil
 
 	case "type":
+		if len(rest) > 1 && rest[1] == "--" && len(rest) > 2 {
+			rest = append([]string{rest[0]}, rest[2:]...)
+		}
 		if len(rest) < 2 {
 			return nil, fmt.Errorf("type requires a selector and text")
 		}
@@ -310,10 +323,13 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		return map[string]interface{}{"action": "uncheck", "selector": rest[0]}, nil
 
 	case "select":
-		if len(rest) < 2 {
-			return nil, fmt.Errorf("select requires a selector and a value")
+		return parseSelectCommand(rest)
+
+	case "tap":
+		if len(rest) != 1 {
+			return nil, fmt.Errorf("tap requires a selector")
 		}
-		return map[string]interface{}{"action": "select", "selector": rest[0], "values": []string{rest[1]}}, nil
+		return map[string]interface{}{"action": "tap", "selector": rest[0]}, nil
 
 	case "upload":
 		if len(rest) < 2 {
@@ -586,18 +602,37 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		case "new":
 			m := map[string]interface{}{"action": "tab_new"}
 			for i := 1; i < len(rest); i++ {
-				if rest[i] == "--label" && i+1 < len(rest) {
+				switch rest[i] {
+				case "--label":
+					if i+1 == len(rest) {
+						return nil, fmt.Errorf("tab new --label requires a name")
+					}
 					m["label"] = rest[i+1]
 					i++
-				} else {
+				case "--":
+					if i+2 != len(rest) || m["url"] != nil {
+						return nil, fmt.Errorf("tab new accepts one URL")
+					}
+					m["url"] = rest[i+1]
+					i++
+				default:
+					if strings.HasPrefix(rest[i], "--") || m["url"] != nil {
+						return nil, fmt.Errorf("tab new expects a URL or --label <name>")
+					}
 					m["url"] = rest[i]
 				}
 			}
 			return m, nil
+		case "list":
+			return map[string]interface{}{"action": "tab_list"}, nil
 		case "close":
 			m := map[string]interface{}{"action": "tab_close"}
 			if len(rest) > 1 {
-				m["target"] = rest[1]
+				if index, err := strconv.Atoi(rest[1]); err == nil {
+					m["index"] = index
+				} else {
+					m["target"] = rest[1]
+				}
 			}
 			return m, nil
 		default:
@@ -661,17 +696,7 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 
 	// ── state ───────────────────────────────────────────────────────────
 	case "state":
-		if len(rest) < 2 {
-			return nil, fmt.Errorf("state requires a subcommand and path")
-		}
-		switch rest[0] {
-		case "save":
-			return map[string]interface{}{"action": "state_save", "path": rest[1]}, nil
-		case "load":
-			return map[string]interface{}{"action": "state_load", "path": rest[1]}, nil
-		default:
-			return nil, fmt.Errorf("unknown state subcommand: %s", rest[0])
-		}
+		return parseStateCommand(rest)
 
 	// ── set ─────────────────────────────────────────────────────────────
 	case "set":
@@ -763,6 +788,8 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			return nil, fmt.Errorf("network requires a subcommand")
 		}
 		switch rest[0] {
+		case "har":
+			return parseHARCommand(rest[1:])
 		case "route":
 			if len(rest) < 2 {
 				return nil, fmt.Errorf("network route requires a URL pattern")
@@ -888,58 +915,7 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 
 	// ── find ────────────────────────────────────────────────────────────
 	case "find":
-		if len(rest) < 1 {
-			return nil, fmt.Errorf("find requires a locator type")
-		}
-		switch rest[0] {
-		case "role":
-			if len(rest) < 3 {
-				return nil, fmt.Errorf("find role requires a role and subaction")
-			}
-			m := map[string]interface{}{"action": "getbyrole", "role": rest[1], "subaction": rest[2]}
-			for i := 3; i < len(rest); i++ {
-				if rest[i] == "--name" && i+1 < len(rest) {
-					m["name"] = rest[i+1]
-					i++
-				} else if rest[i] == "--exact" {
-					m["exact"] = true
-				} else if semanticLocatorNeedsValue(rest[2]) && !strings.HasPrefix(rest[i], "--") {
-					m["value"] = rest[i]
-				}
-			}
-			if semanticLocatorNeedsValue(rest[2]) {
-				if _, ok := m["value"]; !ok {
-					return nil, fmt.Errorf("find role %s requires a value", rest[2])
-				}
-			}
-			return m, nil
-		case "text":
-			if len(rest) < 3 {
-				return nil, fmt.Errorf("find text requires text and subaction")
-			}
-			m := map[string]interface{}{"action": "getbytext", "text": rest[1], "subaction": rest[2]}
-			if semanticLocatorNeedsValue(rest[2]) {
-				if len(rest) < 4 {
-					return nil, fmt.Errorf("find text %s requires a value", rest[2])
-				}
-				m["value"] = rest[3]
-			}
-			return m, nil
-		case "label":
-			if len(rest) < 3 {
-				return nil, fmt.Errorf("find label requires label and subaction")
-			}
-			m := map[string]interface{}{"action": "getbylabel", "text": rest[1], "subaction": rest[2]}
-			if semanticLocatorNeedsValue(rest[2]) {
-				if len(rest) < 4 {
-					return nil, fmt.Errorf("find label %s requires a value", rest[2])
-				}
-				m["value"] = rest[3]
-			}
-			return m, nil
-		default:
-			return nil, fmt.Errorf("unknown find locator: %s", rest[0])
-		}
+		return parseFindCommand(rest)
 
 	// ── mouse ───────────────────────────────────────────────────────────
 	case "mouse":

@@ -161,7 +161,8 @@ function looksLikeHTTP(data: Buffer): boolean {
 // Actions that don't require a running browser
 // ---------------------------------------------------------------------------
 
-const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status']);
+const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status',
+  'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop']);
 
 // ---------------------------------------------------------------------------
 // Environment-driven launch options

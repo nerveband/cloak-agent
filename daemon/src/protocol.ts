@@ -19,6 +19,7 @@ const viewportObj = z.object({ width: z.number(), height: z.number() });
 const looseRecord = z.record(z.string(), z.unknown());
 const semanticSubactionEnum = z.enum([
   'count',
+  'text',
   'click',
   'dblclick',
   'fill',
@@ -110,7 +111,8 @@ const uncheck = z.object({ ...base, action: z.literal('uncheck'), selector: z.st
 const hover = z.object({ ...base, action: z.literal('hover'), selector: z.string(), position: positionObj, modifiers, force: z.boolean().optional() });
 const focus = z.object({ ...base, action: z.literal('focus'), selector: z.string() });
 const dblclick = z.object({ ...base, action: z.literal('dblclick'), selector: z.string(), button: buttonEnum, modifiers, position: positionObj, force: z.boolean().optional() });
-const select = z.object({ ...base, action: z.literal('select'), selector: z.string(), values: z.array(z.string()) });
+const tap = z.object({ ...base, action: z.literal('tap'), selector: z.string() });
+const select = z.object({ ...base, action: z.literal('select'), selector: z.string(), values: z.union([z.string(), z.array(z.string()).min(1)]), by: z.enum(['value', 'label']).optional() });
 const upload = z.object({ ...base, action: z.literal('upload'), selector: z.string(), files: z.array(z.string()) });
 const drag = z.object({ ...base, action: z.literal('drag'), source: z.string(), target: z.string(), force: z.boolean().optional() });
 const press = z.object({ ...base, action: z.literal('press'), key: z.string(), selector: z.string().optional(), delay: z.number().optional() });
@@ -123,6 +125,7 @@ const keyboard_inserttext = z.object({ ...base, action: z.literal('keyboard_inse
 const snapshot = z.object({
   ...base,
   action: z.literal('snapshot'),
+  urls: z.boolean().optional(),
   interactive: z.boolean().optional(),
   maxDepth: z.number().int().nonnegative().optional(),
   delta: z.boolean().optional(),
@@ -240,8 +243,18 @@ const offline = z.object({ ...base, action: z.literal('offline'), enabled: z.boo
 const emulatemedia = z.object({ ...base, action: z.literal('emulatemedia'), media: z.enum(['screen', 'print', 'null']).optional(), colorScheme: z.enum(['light', 'dark', 'no-preference', 'null']).optional() });
 
 // --- State ---
-const state_save = z.object({ ...base, action: z.literal('state_save'), path: z.string() });
-const state_load = z.object({ ...base, action: z.literal('state_load'), path: z.string() });
+const stateName = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.json)?$/);
+const stateTarget = { path: z.string().min(1).optional(), sessionName: stateName.optional() };
+const state_save = z.object({ ...base, action: z.literal('state_save'), ...stateTarget });
+const state_load = z.object({ ...base, action: z.literal('state_load'), ...stateTarget });
+const state_list = z.object({ ...base, action: z.literal('state_list') });
+const state_show = z.object({ ...base, action: z.literal('state_show'), ...stateTarget });
+const state_rename = z.object({ ...base, action: z.literal('state_rename'), sessionName: stateName, newName: stateName });
+const state_clear = z.object({ ...base, action: z.literal('state_clear'), sessionName: stateName.optional(), all: z.boolean().optional() });
+const state_clean = z.object({ ...base, action: z.literal('state_clean'), days: z.number().int().nonnegative() });
+
+const har_start = z.object({ ...base, action: z.literal('har_start'), content: z.enum(['all', 'text', 'none']).optional() });
+const har_stop = z.object({ ...base, action: z.literal('har_stop'), path: z.string().min(1).optional() });
 
 // --- Debug ---
 const console_ = z.object({ ...base, action: z.literal('console'), limit: z.number().optional(), level: z.string().optional(), clear: z.boolean().optional() });
@@ -262,6 +275,14 @@ const profiler_stop = z.object({ ...base, action: z.literal('profiler_stop'), pa
 const getbyrole = z.object({ ...base, action: z.literal('getbyrole'), role: z.string(), name: z.string().optional(), exact: z.boolean().optional(), subaction: semanticSubactionEnum, value: z.string().optional() });
 const getbytext = z.object({ ...base, action: z.literal('getbytext'), text: z.string(), exact: z.boolean().optional(), subaction: semanticSubactionEnum, value: z.string().optional() });
 const getbylabel = z.object({ ...base, action: z.literal('getbylabel'), text: z.string(), exact: z.boolean().optional(), subaction: semanticSubactionEnum, value: z.string().optional() });
+
+const semanticFields = { subaction: semanticSubactionEnum, value: z.string().optional() };
+const exactMatch = z.boolean().optional();
+const getbyplaceholder = z.object({ ...base, action: z.literal('getbyplaceholder'), placeholder: z.string(), exact: exactMatch, ...semanticFields });
+const getbyalttext = z.object({ ...base, action: z.literal('getbyalttext'), text: z.string(), exact: exactMatch, ...semanticFields });
+const getbytitle = z.object({ ...base, action: z.literal('getbytitle'), text: z.string(), exact: exactMatch, ...semanticFields });
+const getbytestid = z.object({ ...base, action: z.literal('getbytestid'), testId: z.string(), ...semanticFields });
+const nth = z.object({ ...base, action: z.literal('nth'), selector: z.string(), index: z.number().int(), ...semanticFields });
 
 // --- Mouse ---
 const mousemove = z.object({ ...base, action: z.literal('mousemove'), x: z.number(), y: z.number(), steps: z.number().optional() });
@@ -286,7 +307,7 @@ const allSchemas = [
   // Core navigation
   launch, navigate, back, forward, reload, pushstate, close, url, title,
   // Interactions
-  click, fill, type_, check, uncheck, hover, focus, dblclick, select, upload, drag, press, keydown, keyup, keyboard_type, keyboard_inserttext,
+  click, fill, type_, check, uncheck, hover, focus, dblclick, tap, select, upload, drag, press, keydown, keyup, keyboard_type, keyboard_inserttext,
   // Snapshot
   snapshot,
   // Screenshot / PDF
@@ -306,17 +327,17 @@ const allSchemas = [
   // Dialog
   dialog, dialog_status,
   // Network
-  route, unroute, requests, request_detail,
+  route, unroute, requests, request_detail, har_start, har_stop,
   // Settings
   viewport, device, geolocation, headers, credentials, offline, emulatemedia,
   // State
-  state_save, state_load,
+  state_save, state_load, state_list, state_show, state_rename, state_clear, state_clean,
   // Debug
   console_, errors, highlight,
   // Trace / Recording
   trace_start, trace_stop, recording_start, recording_restart, recording_stop, profiler_start, profiler_stop,
   // Semantic locators
-  getbyrole, getbytext, getbylabel,
+  getbyrole, getbytext, getbylabel, getbyplaceholder, getbyalttext, getbytitle, getbytestid, nth,
   // Mouse
   mousemove, mousedown, mouseup, wheel,
   // Schema introspection / runtime diagnostics
@@ -485,7 +506,7 @@ export function dumpSchema(action: string): Record<string, any> | null {
 function safetyMetadata(action: string): Record<string, boolean | string> {
   const mutating = new Set([
     'launch', 'navigate', 'back', 'forward', 'reload', 'close',
-    'click', 'fill', 'type', 'check', 'uncheck', 'hover', 'focus', 'dblclick',
+    'click', 'fill', 'type', 'check', 'uncheck', 'hover', 'focus', 'dblclick', 'tap',
     'select', 'upload', 'drag', 'press', 'keydown', 'keyup', 'scroll',
     'scrollintoview', 'tab_new', 'tab_switch', 'tab_close', 'cookies_set',
     'cookies_clear', 'storage_set', 'storage_clear', 'dialog', 'route',
@@ -494,9 +515,10 @@ function safetyMetadata(action: string): Record<string, boolean | string> {
     'trace_stop', 'recording_start', 'recording_restart', 'recording_stop', 'fingerprint_rotate',
     'profile_create', 'cdp', 'webmcp_call', 'evaluate', 'pushstate',
     'keyboard_type', 'keyboard_inserttext', 'frame', 'state_save', 'download', 'waitfordownload',
+    'state_rename', 'state_clear', 'state_clean', 'har_start', 'har_stop', 'nth',
     'profiler_start', 'profiler_stop', 'screenshot', 'pdf', 'read', 'console', 'errors',
   ]);
-  const destructive = new Set(['close', 'tab_close', 'cookies_clear', 'storage_clear', 'unroute', 'fingerprint_rotate']);
+  const destructive = new Set(['close', 'tab_close', 'cookies_clear', 'storage_clear', 'unroute', 'fingerprint_rotate', 'state_clear', 'state_clean']);
   const idempotent = new Set(['profile_create', 'profile_list', 'schema', 'url', 'title', 'snapshot', 'requests', 'console', 'errors']);
   return {
     readonly: !mutating.has(action) && !action.startsWith('getby'),

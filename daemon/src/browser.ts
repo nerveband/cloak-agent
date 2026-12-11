@@ -483,6 +483,10 @@ export class BrowserManager {
     return page;
   }
 
+  getTabId(page: Page): string | undefined {
+    return this.tabIds.get(page);
+  }
+
   getTabList(): Array<{ index: number; tabId: string; label?: string; url: string; title: string }> {
     this.pruneClosedPages();
     return this.pages.map((page, index) => ({
@@ -507,9 +511,8 @@ export class BrowserManager {
 
   async switchTabTarget(target: string): Promise<void> {
     this.pruneClosedPages();
-    const page = target.startsWith('t')
-      ? this.pages.find((candidate) => this.tabIds.get(candidate) === target)
-      : this.tabLabels.get(target);
+    const page = this.pages.find(candidate => this.tabIds.get(candidate) === target)
+      ?? this.tabLabels.get(target);
     if (!page || page.isClosed()) throw new Error(`Unknown tab "${target}". Run 'tab' to list tabs.`);
     this.invalidateSnapshotState();
     this.activePageIndex = this.pages.indexOf(page);
@@ -540,9 +543,8 @@ export class BrowserManager {
   }
 
   async closeTabTarget(target: string): Promise<void> {
-    const page = target.startsWith('t')
-      ? this.pages.find((candidate) => this.tabIds.get(candidate) === target)
-      : this.tabLabels.get(target);
+    const page = this.pages.find(candidate => this.tabIds.get(candidate) === target)
+      ?? this.tabLabels.get(target);
     if (!page) throw new Error(`Unknown tab "${target}". Run 'tab' to list tabs.`);
     await this.closeTab(this.pages.indexOf(page));
   }

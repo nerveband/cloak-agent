@@ -31,7 +31,9 @@ The new floor follows December 8 desktop Stable, which fixes CVE-2026-147933 and
 
 ## Verification
 
-The heavy-work gate allowed execution. Build and Go tests passed. The daemon suite recorded 101 passes, 2 skips, and 19 failures across two browser suites after the installed Chrome 158.0.8127.108 was refused. The rebuilt daemon reported that refusal for open, snapshot, and stealth status, and close succeeded. Native browser behavior remains unverified. The existing installation and system Chrome were left in place.
+The first native run refused Chrome 158.0.8127.108 because it was below the floor. With user approval, Google's updater installed Chrome 159.0.8154.59. Browser tests, sandboxed navigation, interactive snapshots, loopback proxy routing, and cookie and localStorage replay then passed. The stock Chrome stealth diagnostic returned 27 passes and four failures. The user approved installing the local snapshot with those results disclosed, and the original binary and bundle pointer were backed up.
+
+The December 11 Chromium command follow-up passed the Go tests and the daemon suite with 128 passes and four skips. Its comparison against the official agent-browser v0.45.0 binary and the remaining gaps are recorded in the [Chromium parity report](2026-12-11-chromium-command-parity.md).
 
 ## Reusable Lessons
 

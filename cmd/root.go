@@ -645,12 +645,17 @@ Interaction:
   keydown|keyup <key>            Hold or release a keyboard key
   keyboard type|inserttext <txt> Input text into the focused element
   hover, focus, check, uncheck   Element interactions
-  select <ref> <value>           Select dropdown option
+  select <ref> <value...>        Select one or more dropdown options (--by value|label)
+  tap <ref>                      Tap an element with touch input
+  find <locator> <value> [action] Locate by role, text, label, placeholder, alt, title, or testid
+  find first|last <selector>    Act on the first or last match
+  find nth <index> <selector>   Act on a zero-based match (negative counts from the end)
   scroll up|down|left|right <n>  Scroll page
 
 Inspection:
   snapshot [-i] [-c] [-d N]      Get page structure with @refs
   snapshot --max-depth N         Alias for snapshot -d N
+  snapshot --urls                Include link destinations in snapshots
   snapshot --delta [--full]      Return baseline, unchanged revision, or line patch
   read [url]                     Read agent-friendly rendered page text
   get title|url|text|html|value  Get page/element info
@@ -665,12 +670,19 @@ Daemon / sessions:
   daemon status|logs             Inspect daemon state and logs
   session list                   List known sessions
   doctor                         Check install, daemon, Node, browser runtime, and ffmpeg
+  state save|load <path>         Save or replay browser storage
+  state save|load --name <name>  Save or replay a managed state file
+  state list|show|rename         Inspect or rename managed state files
+  state clear <name>|--all       Delete managed state files
+  state clean --older-than <days> Delete older managed state files
 
 Recording:
   record start <path> [--fps N]  Record the current page to WebM/MP4 (default 30 fps)
   record restart <path> [--fps N] Replace the active take, keeping the old file
   record stop                    Finalize the recording
   trace start|stop <path>        Playwright trace recording
+  network har start              Record network traffic (--content all|text|none)
+  network har stop [path]        Export the HAR
 
 WebMCP:
   webmcp list [--frame <selector>] List tools in the active or selected secure frame

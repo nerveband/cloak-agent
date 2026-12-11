@@ -263,6 +263,42 @@ default route can be discovered without redundant config; `tailgate import`
 persists it. Configuration, key-only SSH requirements, profile isolation,
 recovery, and diagnostics are documented in [docs/tailgate.md](docs/tailgate.md).
 
+### Locators and network capture
+
+```bash
+cloak-agent find role button click --name "Continue" --exact
+cloak-agent find placeholder "Email address" fill "me@example.com"
+cloak-agent find nth 1 ".result" text
+cloak-agent select "#categories" "Books" "Music" --by label
+
+cloak-agent network har start --content text
+cloak-agent open https://example.com
+cloak-agent network har stop ./example.har
+```
+
+HAR capture defaults to text response bodies. Use `--content none` to omit
+response bodies or `--content all` to include binary bodies. HAR files can
+contain request headers and authentication data. On Unix, exported files are
+readable and writable by the owner only.
+
+### Save and resume browser state
+
+```bash
+cloak-agent state save --name shopping
+cloak-agent state list
+cloak-agent state show shopping
+cloak-agent close
+cloak-agent state load --name shopping
+cloak-agent open https://example.com
+```
+
+State files capture cookies, localStorage, and IndexedDB. They can be saved to
+an explicit path or managed by name under `~/.cloak-agent/sessions/`. Use
+`state rename <old> <new>`, `state clear <name>`, and
+`state clean --older-than <days>` to manage saved files. `state show` returns
+metadata and counts. For a long-lived Chromium profile, launch with the same
+`--profile <name>` across runs.
+
 ### Launch / daemon lifecycle
 
 Use `launch` when an agent wants to establish a session with explicit CloakBrowser options instead of generating ad-hoc Node scripts.

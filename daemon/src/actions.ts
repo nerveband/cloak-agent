@@ -17,6 +17,8 @@ import { listProfiles, ensureProfileDir } from './stealth.js';
 import { getSnapshotStats, parseRef } from './snapshot.js';
 import { buildLaunchOptions } from './launch-options.js';
 import { runWebMCP } from './webmcp.js';
+import { executeStateFileAction, statePath, stateDirectory } from './state-files.js';
+import { startHAR, stopHAR } from './har.js';
 import {
   executeSemanticLocatorSubaction,
   semanticActionLabel,
@@ -285,11 +287,34 @@ export async function executeCommand(
         return successResponse(id, { dblclicked: command.selector });
       }
 
+      case 'tap': {
+        if (command.dryRun) return dryRun(id, `Tap "${command.selector}"`);
+        const page = browser.getPage();
+        const locator = resolveLocator(command.selector, browser, page);
+        await locator.click({ trial: true });
+        const rect = await locator.boundingBox();
+        if (!rect) throw new Error('The tap target is outside the viewport.');
+        const session = await page.context().newCDPSession(page);
+        try {
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchStart', touchPoints: [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }],
+          });
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } finally {
+          await session.detach().catch(() => {});
+        }
+        return successResponse(id, { tapped: command.selector });
+      }
+
       case 'select': {
         if (command.dryRun) return dryRun(id, `Select option(s) in "${command.selector}"`);
         const page = browser.getPage();
         const loc = resolveLocator(command.selector, browser, page);
-        const result = await loc.selectOption(command.values);
+        const values = typeof command.values === 'string' ? [command.values] : command.values;
+        const options = command.by === 'label'
+          ? values.map(label => ({ label }))
+          : command.by === 'value' ? values.map(value => ({ value })) : values;
+        const result = await loc.selectOption(options);
         return successResponse(id, { selected: result });
       }
 
@@ -373,6 +398,7 @@ export async function executeCommand(
           maxDepth: command.maxDepth,
           compact: command.compact,
           selector: command.selector,
+          urls: command.urls,
         };
         const frame = browser.getFrame();
         const { tree, refs } = await browser.getSnapshot(opts);
@@ -735,8 +761,7 @@ export async function executeCommand(
       case 'tab_new': {
         if (command.dryRun) return dryRun(id, `Open new tab${command.url ? ` at ${command.url}` : ''}`);
         const newPage = await browser.newTab(command.url, command.label);
-        const tab = browser.getTabList().find((entry) => entry.url === newPage.url() && entry.label === command.label)
-          ?? browser.getTabList().at(-1);
+        const tab = browser.getTabList().find(entry => entry.tabId === browser.getTabId(newPage));
         return successResponse(id, { ...tab, url: newPage.url() });
       }
 
@@ -1069,9 +1094,28 @@ export async function executeCommand(
       // State
       // =====================================================================
 
+      case 'state_list':
+      case 'state_show':
+      case 'state_rename':
+      case 'state_clear':
+      case 'state_clean':
+        if (command.dryRun) return dryRun(id, command.action.replace('_', ' '));
+        return successResponse(id, await executeStateFileAction(command));
+
+      case 'har_start':
+        if (command.dryRun) return dryRun(id, 'Start network HAR recording');
+        await startHAR(browser.getContext(), command.content);
+        return successResponse(id, { started: true });
+
+      case 'har_stop':
+        if (command.dryRun) return dryRun(id, 'Export network HAR recording');
+        if (!browser.isLaunched()) throw new Error('No HAR recording is active.');
+        return successResponse(id, await stopHAR(browser.getContext(), command.path));
+
       case 'state_save': {
-        if (command.dryRun) return dryRun(id, `Save browser state to "${command.path}"`);
-        const validPath = validateFilePath(command.path);
+        const validPath = statePath(command);
+        if (command.dryRun) return dryRun(id, `Save browser state to "${validPath}"`);
+        if (command.sessionName) await fs.mkdir(stateDirectory(), { recursive: true, mode: 0o700 });
         const ctx = browser.getContext();
         const state = await ctx.storageState({ indexedDB: true });
         const directory = await fs.mkdtemp(join(dirname(validPath), '.cloak-state-'));
@@ -1086,8 +1130,8 @@ export async function executeCommand(
       }
 
       case 'state_load': {
-        if (command.dryRun) return dryRun(id, `Load browser state from "${command.path}"`);
-        const validPath = validateFilePath(command.path);
+        const validPath = statePath(command);
+        if (command.dryRun) return dryRun(id, `Load browser state from "${validPath}"`);
         const context = browser.getContext();
         try {
           await context.setStorageState(validPath);
@@ -1240,7 +1284,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by ${subject}`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.name) opts.name = command.name;
         if (command.exact !== undefined) opts.exact = command.exact;
@@ -1277,7 +1321,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by text "${command.text}"`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.exact !== undefined) opts.exact = command.exact;
         const loc = page.getByText(command.text, opts);
@@ -1300,7 +1344,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by label "${command.text}"`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.exact !== undefined) opts.exact = command.exact;
         const loc = page.getByLabel(command.text, opts);
@@ -1314,6 +1358,38 @@ export async function executeCommand(
         }
         const cnt = await loc.count();
         return successResponse(id, { label: command.text, count: cnt });
+      }
+
+      case 'getbyplaceholder':
+      case 'getbyalttext':
+      case 'getbytitle':
+      case 'getbytestid':
+      case 'nth': {
+        const subaction = command.subaction ?? 'click';
+        if (command.dryRun) return dryRun(id, semanticActionLabel(subaction, command.action, command.value));
+        const frame = browser.getFrame();
+        let locator: Locator;
+        switch (command.action) {
+          case 'getbyplaceholder':
+            locator = frame.getByPlaceholder(command.placeholder, { exact: command.exact });
+            break;
+          case 'getbyalttext':
+            locator = frame.getByAltText(command.text, { exact: command.exact });
+            break;
+          case 'getbytitle':
+            locator = frame.getByTitle(command.text, { exact: command.exact });
+            break;
+          case 'getbytestid':
+            locator = frame.getByTestId(command.testId);
+            break;
+          case 'nth':
+            locator = resolveLocator(command.selector, browser, frame).nth(command.index);
+            break;
+        }
+        return successResponse(id, {
+          subaction,
+          ...await executeSemanticLocatorSubaction(locator, subaction, command.value),
+        });
       }
 
       // =====================================================================

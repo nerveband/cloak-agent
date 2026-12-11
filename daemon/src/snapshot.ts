@@ -15,6 +15,7 @@ export interface RefData {
 }
 
 export interface SnapshotOptions {
+  urls?: boolean;
   selector?: string;
   interactive?: boolean;
   compact?: boolean;
@@ -361,19 +362,21 @@ export async function getEnhancedSnapshot(
       const element = await locator.elementHandle();
       if (!element) throw new Error('Element changed during snapshot. Run snapshot again.');
       try {
-        const ref = await element.evaluate((node, { ids, proposed }) => {
+        const { ref, href } = await element.evaluate((node, { ids, proposed, includeHref }) => {
           let id = ids.get(node);
           if (!id) {
             id = proposed;
             ids.set(node, id);
           }
-          return id;
-        }, { ids: identity.handle, proposed: candidate });
+          const href = includeHref && node instanceof HTMLAnchorElement ? node.href : undefined;
+          return { ref: id, href };
+        }, { ids: identity.handle, proposed: candidate, includeHref: options.urls && data.role === 'link' });
         // Bind the captured node itself, so replacement between these calls
         // cannot transfer its ref to a fresh role/name match.
         await element.$$eval(`cloakref=bind:${ref}`, () => null);
         refs[ref] = data;
-        tree = tree.replace(`[ref=${candidate}]`, `[stable-ref=${ref}]`);
+        const attributes = href ? `stable-ref=${ref}, url=${href}` : `stable-ref=${ref}`;
+        tree = tree.replace(new RegExp(`\\[ref=${candidate}\\]$`, 'm'), () => `[${attributes}]`);
       } finally {
         await element.dispose();
       }

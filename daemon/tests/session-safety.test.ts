@@ -43,6 +43,72 @@ describe('session page safety', () => {
     }
   });
 
+  it('finds and interacts with elements in the selected frame', async () => {
+    const page = browser.getPage();
+    await page.setContent('<iframe id="inner"></iframe>');
+    const frame = page.frames()[1];
+    await frame.setContent(`
+      <label>Editable<input placeholder="Enter account"></label>
+      <strong title="Marker">Title match</strong>
+      <img alt="Preview">
+      <p data-testid="confirmation">Confirmed</p>
+      <p class="item">First</p><p class="item">Last</p>
+      <select multiple><option value="a">Alpha</option><option value="b">Beta</option></select>
+      <button ontouchend="document.body.dataset.tapped='yes'">Tap</button>`);
+    expect(await executeCommand(browser, { id: 'frame', action: 'frame', selector: '#inner' })).toMatchObject({ ok: true });
+    expect(await executeCommand(browser, { id: 'fill', action: 'getbyplaceholder', placeholder: 'Enter account', subaction: 'fill', value: 'saved' })).toMatchObject({ ok: true });
+    expect(await frame.locator('input').inputValue()).toBe('saved');
+    for (const [command, result] of [
+      [{ action: 'getbylabel', text: 'Editable', subaction: 'count' }, { count: 1 }],
+      [{ action: 'getbytitle', text: 'Marker', subaction: 'text' }, { text: 'Title match' }],
+      [{ action: 'getbyalttext', text: 'Preview', subaction: 'count' }, { count: 1 }],
+      [{ action: 'getbytestid', testId: 'confirmation', subaction: 'text' }, { text: 'Confirmed' }],
+      [{ action: 'nth', selector: '.item', index: -1, subaction: 'text' }, { text: 'Last' }],
+      [{ action: 'select', selector: 'select', by: 'label', values: ['Alpha', 'Beta'] }, { selected: ['a', 'b'] }],
+      [{ action: 'tap', selector: 'button' }, { tapped: 'button' }],
+    ] as const) {
+      const response = await executeCommand(browser, { id: command.action, ...command } as Parameters<typeof executeCommand>[1]);
+      expect(response, JSON.stringify(response)).toMatchObject({ ok: true, data: result });
+    }
+    expect(await frame.evaluate(() => document.body.dataset.tapped)).toBe('yes');
+  });
+
+  it('includes absolute link destinations when requested in interactive snapshots', async () => {
+    const page = browser.getPage();
+    await page.setContent('<a href="/detail">Details</a>');
+    expect((await browser.getSnapshot({ interactive: true })).tree).not.toContain('url=');
+    const snapshot = await browser.getSnapshot({ interactive: true, urls: true });
+    expect(snapshot.tree).toMatch(/ref=e[0-9]+, url=https:\/\/review\.invalid\/detail/);
+    expect(await browser.getLocatorForRef(Object.keys(snapshot.refs)[0]).count()).toBe(1);
+  });
+
+  it('exports a HAR with text bodies and can retry after an invalid output directory', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'cloak-har-test-'));
+    try {
+      const context = browser.getContext();
+      await context.route('https://review.invalid/body.txt', route => route.fulfill({ contentType: 'text/plain', body: 'recorded text' }));
+      await context.route('https://review.invalid/body.bin', route => route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from([0, 255, 1]) }));
+      expect(await executeCommand(browser, { id: 'start', action: 'har_start', content: 'text' })).toMatchObject({ ok: true });
+      expect(await executeCommand(browser, { id: 'duplicate', action: 'har_start' })).toMatchObject({ ok: false });
+      await browser.getPage().evaluate(async () => {
+        for (const file of ['body.txt', 'body.bin']) {
+          await (await fetch(`/${file}`)).arrayBuffer();
+        }
+      });
+      const failed = await executeCommand(browser, { id: 'fail', action: 'har_stop', path: join(directory, 'missing', 'out.har') });
+      expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false });
+      const path = join(directory, 'out.har');
+      const stopped = await executeCommand(browser, { id: 'stop', action: 'har_stop', path });
+      expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true, data: { path, requestCount: 2 } });
+      const { log } = JSON.parse(await readFile(path, 'utf8'));
+      expect(log.entries[0].response.content.text).toBe('recorded text');
+      expect(log.entries[1].response.content.text).toBeUndefined();
+      if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('rejects refs on tab creation, switching, closing, and navigation', async () => {
     const first = browser.getPage();
     const snapshot = await browser.getSnapshot({ interactive: true });

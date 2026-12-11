@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
+
 	"testing"
 )
 
@@ -933,4 +935,43 @@ func TestParseScopedCookies(t *testing.T) {
 	if _, err := ParseArgs([]string{"cookies", "set", "fixture", "value", "--same-site", "invalid"}); err == nil {
 		t.Fatal("expected an invalid SameSite value to fail")
 	}
+}
+
+func TestChromiumParityCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want map[string]interface{}
+	}{
+		{[]string{"find", "role", "button", "--name", "First", "--exact"}, map[string]interface{}{"subaction": "click", "name": "First", "exact": true}},
+		{[]string{"find", "placeholder", "Search", "fill", "--", "--exact"}, map[string]interface{}{"action": "getbyplaceholder", "value": "--exact"}},
+		{[]string{"find", "nth", "-1", ".item", "text"}, map[string]interface{}{"action": "nth", "index": -1, "selector": ".item"}},
+		{[]string{"network", "har", "start", "--content", "none"}, map[string]interface{}{"action": "har_start", "content": "none"}},
+		{[]string{"state", "save", "--name", "checkout"}, map[string]interface{}{"action": "state_save", "sessionName": "checkout"}},
+		{[]string{"state", "clean", "--older-than", "14"}, map[string]interface{}{"action": "state_clean", "days": 14}},
+		{[]string{"tab", "list"}, map[string]interface{}{"action": "tab_list"}},
+		{[]string{"tab", "close", "1"}, map[string]interface{}{"action": "tab_close", "index": 1}},
+		{[]string{"select", "#pick", "--by=label", "One", "Two"}, map[string]interface{}{"action": "select", "by": "label"}},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			got, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range tc.want {
+				assertEq(t, got, key, want)
+			}
+		})
+	}
+}
+
+func TestLiteralArgumentsSkipGlobalFlags(t *testing.T) {
+	flags, args := ParseGlobalFlags([]string{"--output", "json", "find", "placeholder", "Search", "fill", "--", "--session", "literal"})
+	if !flags.JSONOutput || flags.Session != "default" {
+		t.Fatalf("incorrect global flags: %+v", flags)
+	}
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, command, "value", "--session literal")
 }

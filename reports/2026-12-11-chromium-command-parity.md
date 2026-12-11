@@ -1,26 +1,28 @@
 ---
-title: Chromium command parity baseline
+title: Chromium command parity with agent-browser v0.45.0
 date: 2026-12-11
 tags: [browser, parity, release]
 status: active
 ---
 
-Scope is agent-browser v0.45.0's Chromium commands, flags, and observable behavior. Separate engines, browser attachment, MCP distribution, and the dashboard are outside the agreed scope. Keep cloak-agent's Go and Playwright architecture and its patched-browser floor. [Upstream Chromium action inventory](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/cli/src/native/parity_tests.rs)
+The scope is agent-browser v0.45.0's Chromium CLI. Separate engines, browser attachment, MCP distribution, and the dashboard are outside the agreed scope. The upstream native action inventory has 151 identifiers. Exact overlap grew from 86 to 99. Some names describe an existing command or a protocol-only operation. Command strings, flags, output, and failure behavior still need separate comparisons. [Upstream action inventory](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/cli/src/native/parity_tests.rs)
 
-The upstream Chromium action test lists 151 identifiers. Cloak-agent recognizes 86 of those exact identifiers and has 14 additional public schema identifiers. Exact-name overlap measures protocol names only. Some remaining names map to existing commands, including keyboard and mouse operations, frame reset, viewport media settings, and video recording. Identical names still require argument and behavior checks.
+This pass adds frame-aware semantic and positional locators, text extraction, touch taps, multi-option select by label or value, tab list and numeric close, link destinations on snapshots, and literal option-looking values after the argument marker. State files support named save and load, inventory, rename, count summaries, age-based cleanup, and deletion. State summaries omit cookie and storage values. HAR capture supports all, text, and no response bodies, with private exports and retry after a failed output write.
 
-| Command family | Remaining parity work |
+| Family | Remaining work |
 |---|---|
-| Find and interact | Locator aliases, multi-select, touch, fill and select preconditions, plus global literal argument handling |
-| Capture and compare | Screenshot annotations, snapshot hints, snapshot, URL, and image diff commands, and recording options |
-| Sessions and storage | State list, show, rename, clear, and clean. Cookie import, named authentication, and profile behavior |
-| Tabs and browser controls | Background-tab lifecycle, isolated windows, clipboard, permissions, and retained settings after relaunch |
-| Network and debugging | HAR capture, route CORS options, response inspection, React, vitals, and accessibility commands |
-| Command behavior | Compare flags, JSON schemas, output shapes and errors, then run paired local-fixture cases through both actual Chromium CLIs |
+| Snapshots and images | Cursor hints, annotations, and snapshot, URL, and image diffs |
+| Sessions and storage | Automatic restore options, portable sessionStorage, encrypted state, cookie import, named credentials and authentication |
+| Tabs and browser settings | Background lifecycle, isolated windows, clipboard, permissions, and settings across relaunch |
+| Network and debugging | Route CORS options, response bodies, React, vitals, and accessibility commands |
+| Command contract | Compare the remaining flags, output fields, error behavior, and protocol aliases |
 
-Recent ports cover nested frames, evaluation in the selected frame, click modifiers, browser state replay, literal storage keys, multi-match snapshots, cookie attributes, and download capture. An isolated fixture passed on both the official agent-browser v0.45.0 binary and the cloak-agent checkout for navigation, multi-match snapshots, cookie attributes, and downloads. Exact upstream stealth behavior depends on a CloakBrowser Chromium build that meets the security floor. System Chrome can exercise the Playwright wrapper and shared browser commands today.
+The official agent-browser binary and the cloak-agent checkout both passed a loopback fixture for positional and placeholder locators, multi-select by label, and HAR text capture. The cloak-agent fixture also saved, listed, summarized, and renamed named state, then replayed its cookie after restarting Chrome and the daemon.
+
+Build and Go tests passed. The daemon suite passed 128 tests with four skips. Native browser tests use Google Chrome 159.0.8154.59 with the sandbox enabled. CloakBrowser's wrapper remains at 0.8.0 with Playwright 1.65.2. The newest CloakBrowser Pro Chromium, 158.0.8127.36.1, is below the 159.0.8154.58 floor and was never launched. The initial stock Chrome stealth diagnostic reported 27 passes and 4 failures across 56 rows. The user approved local installation with that result disclosed. [CloakBrowser releases](https://github.com/CloakHQ/CloakBrowser/releases)
 
 ## Reusable Lessons
 
-- Use the upstream native action inventory to find gaps and the public CLI to verify aliases, options, and behavior independently.
-- Keep verified browser command parity distinct from bot-detection scores and from cross-build archive verification.
+- Compare public commands on both binaries against a loopback fixture. A protocol name match alone cannot establish CLI compatibility.
+- Use explicit Chrome version and sandbox checks. A wrapper upgrade does not make an older Chromium build safe to launch.
+- Keep browser-state files and HAR exports private. Verify replay from a fresh daemon so an existing cookie cannot make the test pass.
