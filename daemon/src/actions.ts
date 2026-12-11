@@ -4,25 +4,50 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { PNG } from 'pngjs';
 import type { Page, Frame, BrowserContext, Locator } from 'playwright-core';
 import { devices } from 'playwright-core';
+import { validateLicense } from 'cloakbrowser';
 
 import type { Command, Response } from './protocol.js';
-import { successResponse, errorResponse, dumpSchema, dumpAllSchemas } from './protocol.js';
+import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchemas } from './protocol.js';
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import { listProfiles, ensureProfileDir } from './stealth.js';
-import { getSnapshotStats, parseRef } from './snapshot.js';
-import { buildLaunchOptions } from './launch-options.js';
-import { runWebMCP } from './webmcp.js';
+import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
+import { annotateScreenshot } from './annotated-screenshot.js';
+import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
+import { buildLaunchOptions, readLicenseFile } from './launch-options.js';
+import { resolveCloakBrowser } from './browser-runtime.js';
+import { runWebMCP, WebMCPInvocations } from './webmcp.js';
+import { executeStateFileAction, statePath } from './state-files.js';
+import { configureRestore, saveAutomaticRestore } from './automatic-restore.js';
+import { saveBrowserState, loadBrowserState } from './browser-state.js';
+import { readCookieImport } from './cookie-import.js';
+import { saveAuthProfile, showAuthProfile, listAuthProfiles, deleteAuthProfile, loginWithProfile } from './auth-profiles.js';
+import { dispatchMouse, dispatchKeyboard, swipe } from './native-input.js';
+import { registerRoute, unregisterRoutes } from './network-routing.js';
+import { inspectReactTree, inspectReactFiber, startReactRenders, stopReactRenders, inspectSuspense, measureVitals } from './browser-diagnostics.js';
+import { auditAccessibility } from './accessibility-audit.js';
+import { confirmFlow, getSavedFlow, runFlowCommand } from './flows.js';
+import { startHAR, stopHAR } from './har.js';
 import {
   executeSemanticLocatorSubaction,
   semanticActionLabel,
   semanticSubactionNeedsValue,
 } from './semantic-actions.js';
 
+const webMCP = new WeakMap<BrowserManager, WebMCPInvocations>();
+function getWebMCP(browser: BrowserManager) {
+  const active = webMCP.get(browser) ?? new WebMCPInvocations();
+  webMCP.set(browser, active);
+  return active;
+}
+
 const snapshotHistory = new WeakMap<Frame, Map<string, { tree: string; revision: number; generation: number }>>();
+const lastCommandSnapshot = new WeakMap<Page, { frame: Frame; options: SnapshotOptions; tree: string }>();
 const screenshotHistory = new WeakMap<Page, Map<string, PNG>>();
 
 const daemonVersion = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')).version as string;
@@ -80,17 +105,77 @@ function unknownCommandAction(command: never): string {
 export async function executeCommand(
   browser: BrowserManager,
   command: Command,
+  dispatch = (nested: Command): Promise<Response> => executeCommand(browser, nested),
+  savedFlow?: Awaited<ReturnType<typeof getSavedFlow>>,
 ): Promise<Response> {
   const { id } = command;
 
   try {
-    if (browser.isLaunched() && !command.dryRun && command.action !== 'close') await browser.waitForPageSetup();
+    if (browser.isLaunched() && !command.dryRun) {
+      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list', 'stealth_binary', 'stealth_license',
+        'state_list', 'state_show', 'state_clear', 'state_clean', 'state_rename'].includes(command.action)) {
+        const previousURL = browser.getPage().url();
+        await saveAutomaticRestore(browser);
+        await browser.launch(browser.getLastLaunchOptions() ?? {});
+        await configureRestore(browser, command.restore);
+        if (command.action !== 'navigate' && previousURL !== 'about:blank') await browser.getPage().goto(previousURL);
+      }
+      if (command.action !== 'close') await browser.waitForPageSetup();
+      if (command.restore && command.action !== 'launch') await configureRestore(browser, command.restore);
+    }
     switch (command.action) {
+      case 'confirm':
+      case 'deny':
+        if (command.dryRun) return dryRun(id, `${command.action} a pending flow write`);
+        return successResponse(id, await confirmFlow(browser, command.confirmationId, command.action === 'confirm', dispatch));
+
+      case 'flow_list':
+      case 'flow_steps':
+      case 'flow_save':
+      case 'flow_run':
+        if (command.dryRun) return dryRun(id, command.action.replaceAll('_', ' '));
+        return successResponse(id, await runFlowCommand(browser, command, dispatch, savedFlow));
+
+      case 'batch': {
+        const results = [];
+        const daemonActions = new Set(['batch', 'close', 'stream_enable', 'stream_disable', 'screencast_start', 'screencast_stop']);
+        for (const [index, item] of command.commands.entries()) {
+          const identity = command.omitCommand ? { index } : { command: item.args };
+          const input = { ...item.command, id: `${id}-${index}`, ...(command.dryRun && { dryRun: true }) };
+          const checked = parseCommand(JSON.stringify(input));
+          const response = item.error ? errorResponse(input.id, item.error)
+            : !checked.ok ? errorResponse(input.id, checked.error)
+              : daemonActions.has(checked.command.action)
+                ? errorResponse(input.id, `${checked.command.action} cannot run inside a batch`)
+                : await dispatch(checked.command);
+          results.push(response.ok ? { ...identity, success: true, result: response.data, error: null }
+            : { ...identity, success: false, result: null, error: response.error });
+          if (!response.ok && command.bail) break;
+        }
+        return successResponse(id, results);
+      }
       case 'webmcp_list':
       case 'webmcp_call': {
         if (command.dryRun) return dryRun(id, command.action === 'webmcp_list' ? 'List WebMCP tools' : `Call WebMCP tool ${command.name}`);
-        return successResponse(id, await runWebMCP(browser.getPage(), browser.getFrame(), command));
+        const page = browser.getPage();
+        if (command.action === 'webmcp_list' && (command.tool || command.frameId)) {
+          return successResponse(id, await getWebMCP(browser).list(page, command.tool, command.frameId));
+        }
+        return successResponse(id, await runWebMCP(page, browser.getFrame(), command));
       }
+      case 'webmcp_invoke': {
+        if (command.dryRun) return dryRun(id, 'Invoke a WebMCP tool');
+        const name = command.tool ?? command.name;
+        if (!name) throw new Error('WebMCP invoke requires a tool name');
+        return successResponse(id, await getWebMCP(browser).invoke(browser.getPage(), name,
+          command.params ?? command.arguments ?? command.args ?? {}, command.frameId ?? command.frame, command.detach, command.timeout));
+      }
+      case 'webmcp_result':
+        if (command.dryRun) return dryRun(id, 'Retrieve a WebMCP invocation result');
+        return successResponse(id, await getWebMCP(browser).result(command.invocationId, command.timeout));
+      case 'webmcp_cancel':
+        if (command.dryRun) return dryRun(id, 'Cancel a WebMCP invocation');
+        return successResponse(id, await getWebMCP(browser).cancel(command.invocationId));
       // =====================================================================
       // Navigation
       // =====================================================================
@@ -102,21 +187,20 @@ export async function executeCommand(
             `Launch browser${command.url ? ` and navigate to ${command.url}` : ''} (headless=${command.headless ?? true})`,
           );
         }
-        await browser.launch(buildLaunchOptions(command));
+        const previousOptions = command.relaunch ? browser.getLastLaunchOptions() ?? {} : {};
+        const options = await buildLaunchOptions(command);
+        if (browser.isLaunched()) await saveAutomaticRestore(browser);
+        await browser.launch({ ...previousOptions, ...options });
+        await configureRestore(browser, command.restore);
 
         // If a URL was provided, navigate to it after launch
-        if (command.url) {
-          try {
-            const page = browser.getPage();
-            await page.goto(command.url, { waitUntil: 'domcontentloaded' });
-          } catch {
-            // best-effort — the page may already be at the URL
-          }
-        }
+        const page = browser.getPage();
+        if (command.url) await page.goto(command.url, { waitUntil: command.waitUntil ?? 'domcontentloaded' });
 
         return successResponse(id, {
           launched: true,
-          url: command.url ?? 'about:blank',
+          url: page.url(),
+          ...(command.url ? { title: await page.title() } : {}),
         });
       }
 
@@ -128,6 +212,7 @@ export async function executeCommand(
           return dryRun(id, `Navigate to ${command.url}`);
         }
         const page = browser.getPage();
+        if (command.enable?.length) await browser.enableReactDiagnostics();
         const opts: Record<string, unknown> = {};
         if (command.waitUntil) opts.waitUntil = command.waitUntil;
         await page.goto(command.url, opts);
@@ -178,8 +263,10 @@ export async function executeCommand(
 
       case 'close': {
         if (command.dryRun) return dryRun(id, 'Close browser and shut down daemon');
-        await browser.close();
-        return successResponse(id, { closed: true });
+        let saved: string | undefined;
+        try { saved = await saveAutomaticRestore(browser); }
+        finally { await browser.close(); }
+        return successResponse(id, { closed: true, ...(saved && { restoreSavedPath: saved }) });
       }
 
       case 'url': {
@@ -284,11 +371,36 @@ export async function executeCommand(
         return successResponse(id, { dblclicked: command.selector });
       }
 
+      case 'tap': {
+        if (command.dryRun) return dryRun(id, `Tap "${command.selector}"`);
+        const page = browser.getPage();
+        const locator = resolveLocator(command.selector, browser, page);
+        await locator.click({ trial: true });
+        const rect = await locator.boundingBox();
+        if (!rect) throw new Error('The tap target is outside the viewport.');
+        const session = await page.context().newCDPSession(page);
+        try {
+          await session.send('Input.dispatchTouchEvent', {
+            type: 'touchStart', touchPoints: [{ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }],
+          });
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        } finally {
+          await session.detach().catch(() => {});
+        }
+        return successResponse(id, { tapped: command.selector });
+      }
+
+      case 'multiselect':
       case 'select': {
         if (command.dryRun) return dryRun(id, `Select option(s) in "${command.selector}"`);
         const page = browser.getPage();
         const loc = resolveLocator(command.selector, browser, page);
-        const result = await loc.selectOption(command.values);
+        const values = typeof command.values === 'string' ? [command.values] : command.values;
+        const by = command.action === 'select' ? command.by : 'value';
+        const options = by === 'label'
+          ? values.map(label => ({ label }))
+          : by === 'value' ? values.map(value => ({ value })) : values;
+        const result = await loc.selectOption(options);
         return successResponse(id, { selected: result });
       }
 
@@ -367,14 +479,19 @@ export async function executeCommand(
 
       case 'snapshot': {
         if (command.dryRun) return dryRun(id, 'Capture accessibility snapshot of current page');
+        if (command.textOnly && (command.delta || command.full)) throw new Error('Snapshot text output cannot be combined with delta or full baselines.');
         const opts = {
           interactive: command.interactive,
           maxDepth: command.maxDepth,
           compact: command.compact,
           selector: command.selector,
+          urls: command.urls,
+          cursor: command.cursor,
         };
         const frame = browser.getFrame();
         const { tree, refs } = await browser.getSnapshot(opts);
+        lastCommandSnapshot.set(browser.getPage(), { frame, options: opts, tree });
+        if (command.textOnly) return successResponse(id, tree);
         const stats = getSnapshotStats(tree, refs);
         if (!command.delta && !command.full) return successResponse(id, { tree, stats });
         const key = JSON.stringify(opts);
@@ -407,6 +524,68 @@ export async function executeCommand(
       // Screenshot / PDF
       // =====================================================================
 
+      case 'diff_snapshot': {
+        if (command.dryRun) return dryRun(id, 'Compare the current snapshot with a baseline');
+        const page = browser.getPage();
+        const frame = browser.getFrame();
+        const requested = {
+          selector: command.selector, interactive: command.interactive, compact: command.compact,
+          maxDepth: command.maxDepth, urls: command.urls,
+        };
+        let options: SnapshotOptions = requested;
+        let baseline: string;
+        if (command.baseline) {
+          baseline = await fs.readFile(validateFilePath(command.baseline), 'utf8');
+        } else {
+          const previous = lastCommandSnapshot.get(page);
+          if (!previous) throw new Error('no_baseline: run snapshot first or pass --baseline <file>.');
+          if (previous.frame !== frame || Object.entries(requested).some(([key, value]) =>
+            value !== undefined && value !== previous.options[key as keyof SnapshotOptions])) {
+            throw new Error('baseline_mismatch: snapshot frame or options differ. Run snapshot or pass --baseline <file>.');
+          }
+          options = previous.options;
+          baseline = previous.tree;
+        }
+        const { tree } = await browser.getSnapshot(options);
+        const result = compareSnapshots(baseline, tree);
+        lastCommandSnapshot.set(page, { frame, options, tree });
+        return successResponse(id, result);
+      }
+
+      case 'diff_url': {
+        if (command.dryRun) return dryRun(id, 'Compare snapshots of two URLs');
+        if (command.fullPage && !command.screenshot) throw new Error('fullPage requires screenshot.');
+        const page = browser.getPage();
+        browser.setActiveFrame(null);
+        const options = { selector: command.selector, compact: command.compact, maxDepth: command.maxDepth };
+        await page.goto(command.url1, { waitUntil: command.waitUntil });
+        const first = await browser.getSnapshot(options);
+        const before = command.screenshot ? PNG.sync.read(await page.screenshot({ fullPage: command.fullPage })) : undefined;
+        await page.goto(command.url2, { waitUntil: command.waitUntil });
+        const second = await browser.getSnapshot(options);
+        const snapshot = compareSnapshots(first.tree, second.tree);
+        const { diff: _patch, ...counts } = snapshot;
+        const screenshot = before && { ...compareImages(before,
+          PNG.sync.read(await page.screenshot({ fullPage: command.fullPage }))).data, diffPath: null };
+        return successResponse(id, {
+          url1: command.url1, url2: command.url2, snapshot1: first.tree, snapshot2: second.tree, snapshot,
+          diff: { ...counts, identical: !counts.changed, deletions: counts.removals },
+          ...(screenshot && { screenshot }),
+        });
+      }
+
+      case 'diff_screenshot': {
+        if (command.dryRun) return dryRun(id, 'Compare a screenshot with an image baseline');
+        const baseline = decodeImage(await fs.readFile(validateFilePath(command.baseline)));
+        const page = browser.getPage();
+        const target = command.selector ? resolveLocator(command.selector, browser, page) : page;
+        const current = PNG.sync.read(await target.screenshot({ fullPage: command.fullPage }));
+        const result = compareImages(baseline, current, command.threshold, !!command.output);
+        const path = command.output ? validateFilePath(command.output) : null;
+        if (path && result.image) await fs.writeFile(path, PNG.sync.write(result.image), { mode: 0o600 });
+        return successResponse(id, { ...result.data, diffPath: path });
+      }
+
       case 'screenshot': {
         if (command.dryRun) {
           return dryRun(
@@ -415,27 +594,39 @@ export async function executeCommand(
           );
         }
         if (command.threshold !== undefined && !command.ifChanged) throw new Error('threshold requires ifChanged');
-        if (command.ifChanged && command.type === 'jpeg') throw new Error('ifChanged requires PNG captures');
+        const type = command.format ?? command.type;
+        if (command.ifChanged && type === 'jpeg') throw new Error('ifChanged requires PNG captures');
         const page = browser.getPage();
         const opts: Record<string, unknown> = {};
         if (command.fullPage !== undefined) opts.fullPage = command.fullPage;
-        if (command.type) opts.type = command.type;
-        if (command.quality !== undefined) opts.quality = command.quality;
-        const validPath = command.path ? validateFilePath(command.path) : undefined;
+        if (type) opts.type = type;
+        if (type === 'jpeg') opts.quality = command.quality ?? 80;
+        let validPath = command.path ? validateFilePath(command.path) : undefined;
+        const requestedDirectory = command.outputDir ?? command.screenshotDir;
+        if (!validPath && (requestedDirectory || command.annotate)) {
+          const outputDirectory = validateFilePath(requestedDirectory ??
+            join(process.env.CLOAK_AGENT_INSTALL_DIR || join(homedir(), '.cloak-agent'), 'tmp', 'screenshots'));
+          await fs.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+          validPath = join(outputDirectory, `screenshot-${Date.now()}.${type === 'jpeg' ? 'jpg' : 'png'}`);
+        }
         if (command.ifChanged && validPath && !validPath.toLowerCase().endsWith('.png')) throw new Error('ifChanged requires a .png output path');
         const target = command.selector ? resolveLocator(command.selector, browser, page) : page;
-        if (!command.ifChanged && validPath) {
+        if (!command.ifChanged && validPath && !command.annotate) {
           await target.screenshot({ ...opts, path: validPath });
           return successResponse(id, { path: validPath });
         }
-        const buffer = await target.screenshot(opts);
+        const annotated = command.annotate ? await annotateScreenshot(browser, page, target, command.fullPage ?? false) : undefined;
+        let buffer: Buffer;
+        try { buffer = await target.screenshot(opts); }
+        finally { await annotated?.remove().catch(() => {}); }
+        const annotationData = annotated?.annotations.length ? { annotations: annotated.annotations } : {};
         let commit: (() => void) | undefined;
         let comparison: Record<string, unknown> = {};
         if (command.ifChanged) {
           const image = PNG.sync.read(buffer);
           const history = screenshotHistory.get(page) ?? new Map<string, PNG>();
           screenshotHistory.set(page, history);
-          const key = JSON.stringify([command.selector ?? null, command.fullPage ?? false]);
+          const key = JSON.stringify([command.selector ?? null, command.fullPage ?? false, command.annotate ?? false]);
           const previous = history.get(key);
           let difference = 1;
           if (previous && previous.width === image.width && previous.height === image.height) {
@@ -462,10 +653,10 @@ export async function executeCommand(
         if (validPath) {
           await fs.writeFile(validPath, buffer);
           commit?.();
-          return successResponse(id, { path: validPath, ...comparison });
+          return successResponse(id, { path: validPath, ...comparison, ...annotationData });
         }
         commit?.();
-        return successResponse(id, { base64: buffer.toString('base64'), type: command.type ?? 'png', ...comparison });
+        return successResponse(id, { base64: buffer.toString('base64'), type: type ?? 'png', ...comparison, ...annotationData });
       }
 
       case 'pdf': {
@@ -493,10 +684,186 @@ export async function executeCommand(
       // Evaluate
       // =====================================================================
 
+      case 'content':
+        if (command.dryRun) return dryRun(id, 'Read document HTML');
+        return successResponse(id, { html: await browser.getFrame().content(), origin: browser.getFrame().url() });
+
+      case 'setcontent':
+        if (command.dryRun) return dryRun(id, 'Replace document HTML');
+        await browser.setContent(command.html);
+        browser.invalidateSnapshotState();
+        return successResponse(id, { set: true });
+
+      case 'clear':
+      case 'selectall':
+      case 'innertext':
+      case 'setvalue':
+      case 'dispatch':
+      case 'find': {
+        if (command.dryRun) return dryRun(id, `${command.action} on "${command.selector}"`);
+        const locator = resolveLocator(command.selector, browser, browser.getFrame());
+        if (command.action === 'find') {
+          const elements = await locator.evaluateAll(nodes => nodes.map((node, index) => ({
+            index, tagName: node.tagName.toLowerCase(), text: node.textContent?.trim().slice(0, 100) ?? '',
+            visible: Boolean(node.getClientRects().length),
+          })));
+          return successResponse(id, { elements, selector: command.selector });
+        }
+        if (command.action === 'innertext') return successResponse(id, { text: await locator.innerText() });
+        if (command.action === 'clear') {
+          await locator.clear();
+          return successResponse(id, { cleared: command.selector });
+        }
+        if (command.action === 'selectall') {
+          await locator.selectText();
+          return successResponse(id, { selected: command.selector });
+        }
+        if (command.action === 'setvalue') {
+          await locator.fill(command.value);
+          return successResponse(id, { set: command.selector, value: command.value });
+        }
+        const event = command.event ?? command.eventType;
+        if (!event) throw new Error('dispatch requires an event');
+        await locator.dispatchEvent(event, command.eventInit);
+        return successResponse(id, { dispatched: event, selector: command.selector });
+      }
+
+      case 'addscript':
+      case 'addstyle': {
+        if (command.dryRun) return dryRun(id, `Apply ${command.action} to the active frame`);
+        const content = command.content ?? (command.action === 'addscript' ? command.source ?? command.script : command.css);
+        if (command.url === undefined && content === undefined) throw new Error(`${command.action} requires content or a URL`);
+        const options = command.url === undefined ? { content } : { url: command.url };
+        const handle = command.action === 'addscript'
+          ? await browser.getFrame().addScriptTag(options) : await browser.getFrame().addStyleTag(options);
+        await handle.dispose();
+        return successResponse(id, { added: true });
+      }
+
+      case 'addinitscript': {
+        if (command.dryRun) return dryRun(id, 'Register a browser init script');
+        const script = command.script ?? command.source ?? command.content;
+        if (script === undefined) throw new Error('addinitscript requires a script');
+        return successResponse(id, { added: true, identifier: await browser.registerInitScript(script) });
+      }
+
+      case 'removeinitscript':
+        if (command.dryRun) return dryRun(id, 'Remove a browser init script');
+        await browser.removeInitScript(command.identifier);
+        return successResponse(id, { removed: true, identifier: command.identifier });
+
+      case 'evalhandle': {
+        if (command.dryRun) return dryRun(id, 'Evaluate JavaScript and return an object handle');
+        const response = await browser.sendCDP('Runtime.evaluate', { expression: command.script, returnByValue: false, awaitPromise: true }) as { result: { objectId?: string }; exceptionDetails?: { text: string; exception?: { description?: string } } };
+        if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
+        return successResponse(id, { handle: response.result.objectId ?? '' });
+      }
+
+      case 'expose':
+        if (command.dryRun) return dryRun(id, 'Expose a CDP binding on the active page');
+        await browser.sendCDP('Runtime.addBinding', { name: command.name });
+        return successResponse(id, { exposed: command.name });
+
+      case 'pause':
+        if (command.dryRun) return dryRun(id, 'Keep the browser open for inspection');
+        return successResponse(id, { paused: true, note: 'Use DevTools to inspect. The daemon remains running.' });
+
+      case 'inspect':
+        if (command.dryRun) return dryRun(id, 'Open Chromium DevTools');
+        return successResponse(id, await browser.openDevTools(command.noOpen));
+
+      case 'bringtofront':
+        if (command.dryRun) return dryRun(id, 'Bring the active tab to the front');
+        await browser.getPage().bringToFront();
+        return successResponse(id, { broughtToFront: true });
+
+      case 'mainframe':
+        if (command.dryRun) return dryRun(id, 'Select the top frame');
+        browser.setActiveFrame(null);
+        return successResponse(id, { frame: 'main' });
+
+      case 'timezone': {
+        if (command.dryRun) return dryRun(id, 'Change the browser time zone');
+        const timezone = command.timezoneId ?? command.timezone;
+        if (!timezone) throw new Error('timezone requires a time zone ID');
+        await browser.setNavigatorSettings({ timezone });
+        return successResponse(id, { timezoneId: timezone });
+      }
+
+      case 'locale':
+        if (command.dryRun) return dryRun(id, 'Change the browser locale');
+        await browser.setNavigatorSettings({ locale: command.locale });
+        return successResponse(id, { locale: command.locale });
+
+      case 'useragent':
+      case 'user_agent':
+        if (command.dryRun) return dryRun(id, 'Change the browser user agent');
+        await browser.setNavigatorSettings({ userAgent: command.userAgent });
+        return successResponse(id, { userAgent: command.userAgent });
+
+      case 'inserttext':
+        if (command.dryRun) return dryRun(id, 'Insert text');
+        await browser.getPage().keyboard.insertText(command.text);
+        return successResponse(id, { inserted: true });
+
+      case 'keyboard':
+        if (command.dryRun) return dryRun(id, 'Send keyboard input');
+        if (command.subaction === 'type' && command.text !== undefined) {
+          await browser.getPage().keyboard.type(command.text);
+          return successResponse(id, { typed: command.text });
+        }
+        if (command.subaction === 'insertText' && command.text !== undefined) {
+          return executeCommand(browser, { id, action: 'inserttext', text: command.text });
+        }
+        if (command.subaction) throw new Error('keyboard input requires text');
+        return successResponse(id, await dispatchKeyboard(browser, command));
+
+      case 'input_keyboard':
+        if (command.dryRun) return dryRun(id, 'Dispatch keyboard input');
+        return successResponse(id, await dispatchKeyboard(browser, command));
+
+      case 'input_mouse':
+      case 'mouse':
+        if (command.dryRun) return dryRun(id, 'Dispatch pointer input');
+        return successResponse(id, await dispatchMouse(browser, command));
+
+      case 'input_touch': {
+        if (command.dryRun) return dryRun(id, 'Dispatch touch input');
+        const type = command.type ?? 'touchStart';
+        await browser.sendCDP('Input.dispatchTouchEvent', { type, touchPoints: command.touchPoints ?? [] });
+        return successResponse(id, { dispatched: type });
+      }
+
+      case 'swipe':
+        if (command.dryRun) return dryRun(id, 'Dispatch a touch swipe');
+        return successResponse(id, await swipe(browser, command));
+
+      case 'video_start': {
+        if (command.dryRun) return dryRun(id, 'Start recording video');
+        if (!command.path) throw new Error('video_start requires an output path');
+        const recording = await browser.startRecording(validateFilePath(command.path), command.fps, command);
+        return successResponse(id, { started: true, fps: recording.fps });
+      }
+
+      case 'video_stop':
+        if (command.dryRun) return dryRun(id, 'Stop recording video');
+        if (!browser.recordingStatus().active) return successResponse(id, { stopped: false });
+        return executeCommand(browser, { id, action: 'recording_stop' });
+
+      case 'screencast_start':
+      case 'screencast_stop':
+      case 'stream_enable':
+      case 'stream_disable':
+      case 'stream_status':
+      case 'session_info':
+        if (command.dryRun) return dryRun(id, command.action.replaceAll('_', ' '));
+        throw new Error(`${command.action} requires a running daemon`);
+
       case 'evaluate': {
-        if (command.dryRun) return dryRun(id, 'Evaluate JavaScript expression in page context');
-        const page = browser.getPage();
-        const result = await page.evaluate(command.expression);
+        if (command.dryRun) return dryRun(id, 'Evaluate JavaScript expression in the selected frame');
+        const expression = command.expression ?? command.script;
+        if (expression === undefined) throw new Error('evaluate requires an expression');
+        const result = await browser.getFrame().evaluate(expression);
         return successResponse(id, { result });
       }
 
@@ -517,6 +884,29 @@ export async function executeCommand(
       // =====================================================================
       // Wait
       // =====================================================================
+
+      case 'download':
+      case 'waitfordownload': {
+        if (command.dryRun) return dryRun(id, 'Wait for a browser download');
+        const path = command.path === undefined ? undefined : validateFilePath(command.path);
+        const page = browser.getPage();
+        const locator = command.action === 'download'
+          ? resolveLocator(command.selector, browser, page) : undefined;
+        const download = await browser.waitForDownload(page, command.timeout ?? 25_000, locator);
+        if (path === undefined) {
+          return successResponse(id, { path: await download.path(), filename: download.suggestedFilename() });
+        }
+        await fs.mkdir(dirname(path), { recursive: true });
+        const directory = await fs.mkdtemp(join(dirname(path), '.cloak-download-'));
+        try {
+          const temporary = join(directory, 'download');
+          await download.saveAs(temporary);
+          await fs.rename(temporary, path);
+        } finally {
+          await fs.rm(directory, { recursive: true, force: true });
+        }
+        return successResponse(id, { path, filename: download.suggestedFilename() });
+      }
 
       case 'wait': {
         if (command.dryRun) {
@@ -712,9 +1102,39 @@ export async function executeCommand(
       case 'tab_new': {
         if (command.dryRun) return dryRun(id, `Open new tab${command.url ? ` at ${command.url}` : ''}`);
         const newPage = await browser.newTab(command.url, command.label);
-        const tab = browser.getTabList().find((entry) => entry.url === newPage.url() && entry.label === command.label)
-          ?? browser.getTabList().at(-1);
+        const tab = browser.getTabList().find(entry => entry.tabId === browser.getTabId(newPage));
         return successResponse(id, { ...tab, url: newPage.url() });
+      }
+
+      case 'tab_keep':
+        if (command.dryRun) return dryRun(id, `Set tab background mode to ${command.keep}`);
+        return successResponse(id, await browser.setTabKeep(command.keep, command.tabId));
+
+      case 'window_new':
+        if (command.dryRun) return dryRun(id, 'Open a window with isolated browser storage');
+        return successResponse(id, await browser.newWindow(command.viewport));
+
+      case 'clipboard': {
+        const operation = command.subAction ?? command.operation ?? 'read';
+        if (command.dryRun) return dryRun(id, `Clipboard ${operation}`);
+        const page = browser.getPage();
+        const frame = browser.getFrame();
+        switch (operation) {
+          case 'read':
+            return successResponse(id, { text: await frame.evaluate(() => navigator.clipboard.readText()) });
+          case 'write': {
+            const text = command.text ?? command.value;
+            if (text === undefined) throw new Error('Clipboard write requires text.');
+            await frame.evaluate(value => navigator.clipboard.writeText(value), text);
+            return successResponse(id, { written: text });
+          }
+          case 'copy':
+            await page.keyboard.press('ControlOrMeta+C');
+            return successResponse(id, { copied: true });
+          case 'paste':
+            await page.keyboard.press('ControlOrMeta+V');
+            return successResponse(id, { pasted: true });
+        }
       }
 
       case 'tab_list': {
@@ -750,8 +1170,9 @@ export async function executeCommand(
           browser.setActiveFrame(null);
           return successResponse(id, { frame: 'main' });
         }
-        const handle = await browser.getPage().locator(command.selector).elementHandle();
-        const frame = await handle?.contentFrame();
+        const locator = resolveLocator(command.selector, browser, browser.getFrame());
+        const handle = await locator.elementHandle();
+        const frame = await handle.contentFrame().finally(() => handle.dispose());
         if (!frame) return errorResponse(id, `Selector "${command.selector}" is not an iframe`);
         browser.setActiveFrame(frame);
         return successResponse(id, { frame: command.selector, url: frame.url() });
@@ -771,10 +1192,32 @@ export async function executeCommand(
       case 'cookies_set': {
         if (command.dryRun) return dryRun(id, `Set ${command.cookies.length} cookie(s)`);
         const ctx = browser.getContext();
-        await ctx.addCookies(
-          command.cookies as Parameters<BrowserContext['addCookies']>[0],
-        );
+        const cookies = command.cookies.map(cookie => {
+          if (cookie.domain) {
+            if (cookie.url) throw new Error('Choose either a cookie URL or a domain.');
+            return { ...cookie, path: cookie.path ?? '/' };
+          }
+          const url = new URL(cookie.url ?? browser.getPage().url());
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+            throw new Error('Cookie URL must use HTTP or HTTPS.');
+          }
+          if (cookie.path !== undefined) {
+            const { url: _url, ...attributes } = cookie;
+            return { ...attributes, domain: url.hostname };
+          }
+          return { ...cookie, url: cookie.url ? url.href : url.origin };
+        });
+        await ctx.addCookies(cookies);
         return successResponse(id, { set: command.cookies.length });
+      }
+
+      case 'cookies_import': {
+        if (command.dryRun) return dryRun(id, 'Import cookies from a local file');
+        const imported = await readCookieImport(command.path);
+        const cookies = imported.map(cookie => command.domain
+          ? { ...cookie, domain: command.domain, path: '/' }
+          : { ...cookie, url: command.url ?? browser.getPage().url() });
+        return executeCommand(browser, { id, action: 'cookies_set', cookies });
       }
 
       case 'cookies_clear': {
@@ -792,7 +1235,7 @@ export async function executeCommand(
           );
         }
         const page = browser.getPage();
-        if (command.key) {
+        if (command.key !== undefined) {
           const value = await page.evaluate(
             ({ kind, key }) => (kind === 'local' ? localStorage : sessionStorage).getItem(key),
             { kind: command.type, key: command.key },
@@ -801,7 +1244,7 @@ export async function executeCommand(
         }
         const all = await page.evaluate((kind) => {
           const store = kind === 'local' ? localStorage : sessionStorage;
-          const result: Record<string, string> = {};
+          const result: Record<string, string> = Object.create(null);
           for (let i = 0; i < store.length; i++) {
             const k = store.key(i);
             if (k !== null) result[k] = store.getItem(k) ?? '';
@@ -857,61 +1300,61 @@ export async function executeCommand(
       // =====================================================================
 
       case 'route': {
-        if (command.dryRun) {
-          return dryRun(id, `Route "${command.url}" -> ${command.handler ?? 'continue'}`);
-        }
-        const ctx = browser.getContext();
-        const handler = command.handler ?? 'continue';
-
-        await ctx.route(command.url, async (routeObj) => {
-          try {
-            switch (handler) {
-              case 'abort':
-                await routeObj.abort();
-                break;
-              case 'continue':
-                await routeObj.continue();
-                break;
-              case 'fulfill': {
-                const fulfillOpts: Record<string, unknown> = {};
-                if (command.status !== undefined) fulfillOpts.status = command.status;
-                if (command.body !== undefined) fulfillOpts.body = command.body;
-                await routeObj.fulfill(fulfillOpts);
-                break;
-              }
-            }
-          } catch {
-            // Route may have been cancelled
-          }
-        });
-        browser.addRoute(command.url);
+        if (command.dryRun) return dryRun(id, `Route "${command.url}"`);
+        const handler = await registerRoute(browser.getContext(), command);
         return successResponse(id, { routed: command.url, handler });
       }
 
       case 'unroute': {
-        if (command.dryRun) {
-          return dryRun(
-            id,
-            command.url ? `Remove route for "${command.url}"` : 'Remove all registered routes',
-          );
-        }
-        const ctx = browser.getContext();
-        if (command.url) {
-          await ctx.unroute(command.url);
-          browser.removeRoute(command.url);
-          return successResponse(id, { unrouted: command.url });
-        }
+        if (command.dryRun) return dryRun(id, command.url ? `Remove route for "${command.url}"` : 'Remove all registered routes');
+        const count = await unregisterRoutes(browser.getContext(), command.url);
+        return successResponse(id, command.url ? { unrouted: command.url } : { unrouted: 'all', count });
+      }
 
-        const routes = browser.getRoutes();
-        for (const routeUrl of routes) {
-          await ctx.unroute(routeUrl);
-        }
-        browser.clearRoutes();
-        return successResponse(id, { unrouted: 'all', count: routes.length });
+      case 'responsebody': {
+        if (command.dryRun) return dryRun(id, `Wait for a response matching "${command.url}"`);
+        const response = await browser.getPage().waitForResponse(candidate => candidate.url().includes(command.url),
+          { timeout: command.timeout ?? 15_000 });
+        return successResponse(id, { body: await response.text(), status: response.status(), headers: await response.allHeaders() });
+      }
+
+      case 'react_tree':
+        if (command.dryRun) return dryRun(id, 'Inspect the React component tree');
+        return successResponse(id, await inspectReactTree(browser.getPage(), command.json));
+
+      case 'react_inspect':
+        if (command.dryRun) return dryRun(id, `Inspect React component ${command.fiberId}`);
+        return successResponse(id, await inspectReactFiber(browser.getPage(), command.fiberId));
+
+      case 'react_renders_start':
+        if (command.dryRun) return dryRun(id, 'Start recording React renders');
+        return successResponse(id, await startReactRenders(browser.getPage()));
+
+      case 'react_renders_stop':
+        if (command.dryRun) return dryRun(id, 'Stop recording React renders');
+        return successResponse(id, await stopReactRenders(browser.getPage(), command.json));
+
+      case 'react_suspense':
+        if (command.dryRun) return dryRun(id, 'Inspect React Suspense boundaries');
+        return successResponse(id, await inspectSuspense(browser.getPage(), command.onlyDynamic, command.json));
+
+      case 'vitals':
+        if (command.dryRun) return dryRun(id, 'Measure Core Web Vitals');
+        return successResponse(id, await measureVitals(browser.getPage(), command.url));
+
+      case 'a11y': {
+        if (command.dryRun) return dryRun(id, 'Run an accessibility audit');
+        const page = browser.getPage();
+        if (command.url) await page.goto(command.url);
+        return successResponse(id, await auditAccessibility(page, command.tags, command.selector));
       }
 
       case 'requests': {
         if (command.dryRun) return dryRun(id, 'Get tracked network requests');
+        if (command.clear) {
+          browser.getTrackedRequests(undefined, true);
+          return successResponse(id, { cleared: true, requests: [], count: 0 });
+        }
         let reqs = browser.getTrackedRequests(command.filter);
         if (command.resourceTypes?.length) reqs = reqs.filter((request) => command.resourceTypes!.includes(request.resourceType));
         if (command.method) reqs = reqs.filter((request) => request.method.toUpperCase() === command.method!.toUpperCase());
@@ -941,89 +1384,70 @@ export async function executeCommand(
 
       case 'viewport': {
         if (command.dryRun) return dryRun(id, `Set viewport to ${command.width}x${command.height}`);
-        const page = browser.getPage();
-        await page.setViewportSize({ width: command.width, height: command.height });
-        return successResponse(id, { width: command.width, height: command.height });
+        const { width, height, deviceScaleFactor } = command;
+        await browser.setViewport({ width, height, ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }) });
+        return successResponse(id, { width, height, ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }) });
       }
 
       case 'device': {
-        if (command.dryRun) return dryRun(id, `Emulate device "${command.name}"`);
-        const deviceDescriptor = devices[command.name];
-        if (!deviceDescriptor) {
-          return errorResponse(
-            id,
-            `Unknown device "${command.name}". Examples: ${Object.keys(devices).slice(0, 10).join(', ')}...`,
-          );
-        }
-        const page = browser.getPage();
-        const ctx = browser.getContext();
-        if (deviceDescriptor.viewport) {
-          await page.setViewportSize(deviceDescriptor.viewport);
-        }
-        if (deviceDescriptor.userAgent) {
-          await ctx.setExtraHTTPHeaders({ 'User-Agent': deviceDescriptor.userAgent });
-        }
-        return successResponse(id, {
-          device: command.name,
-          viewport: deviceDescriptor.viewport,
-          userAgent: deviceDescriptor.userAgent,
-        });
+        const name = command.device ?? command.name;
+        if (!name) throw new Error('Device name is required.');
+        if (command.dryRun) return dryRun(id, `Emulate device "${name}"`);
+        const descriptor = devices[name];
+        if (!descriptor) throw new Error(`Unknown device "${name}". Examples: ${Object.keys(devices).slice(0, 10).join(', ')}.`);
+        await browser.setViewport({ ...descriptor.viewport, deviceScaleFactor: descriptor.deviceScaleFactor,
+          userAgent: descriptor.userAgent, hasTouch: descriptor.hasTouch, mobile: descriptor.isMobile });
+        return successResponse(id, { device: name, viewport: descriptor.viewport, userAgent: descriptor.userAgent });
       }
 
       case 'geolocation': {
-        if (command.dryRun) {
-          return dryRun(id, `Set geolocation to (${command.latitude}, ${command.longitude})`);
-        }
-        const ctx = browser.getContext();
-        const geo: { latitude: number; longitude: number; accuracy?: number } = {
-          latitude: command.latitude,
-          longitude: command.longitude,
-        };
-        if (command.accuracy !== undefined) geo.accuracy = command.accuracy;
-        await ctx.setGeolocation(geo);
-        await ctx.grantPermissions(['geolocation']);
+        if (command.dryRun) return dryRun(id, `Set geolocation to (${command.latitude}, ${command.longitude})`);
+        const geo = { latitude: command.latitude, longitude: command.longitude, accuracy: command.accuracy };
+        await browser.setGeolocation(geo);
         return successResponse(id, { geolocation: geo });
       }
 
+      case 'permissions': {
+        if (command.dryRun) return dryRun(id, `Grant ${command.permissions.length} browser permission(s)`);
+        const aliases: Record<string, string> = {
+          clipboardReadWrite: 'clipboard-read', clipboardSanitizedWrite: 'clipboard-write',
+          audioCapture: 'microphone', videoCapture: 'camera', midiSysex: 'midi-sysex',
+          backgroundSync: 'background-sync', paymentHandler: 'payment-handler',
+        };
+        await browser.grantPermissions(command.permissions.map(name => aliases[name] ?? name), command.origin);
+        return successResponse(id, { granted: command.permissions });
+      }
+
       case 'headers': {
-        if (command.dryRun) {
-          return dryRun(id, `Set ${Object.keys(command.headers).length} extra HTTP header(s)`);
-        }
-        const ctx = browser.getContext();
-        await ctx.setExtraHTTPHeaders(command.headers);
+        if (command.dryRun) return dryRun(id, `Set ${Object.keys(command.headers).length} extra HTTP header(s)`);
+        await browser.setExtraHTTPHeaders(command.headers);
         return successResponse(id, { headers: Object.keys(command.headers) });
       }
 
       case 'credentials': {
-        if (command.dryRun) return dryRun(id, `Set HTTP credentials for user "${command.username}"`);
-        const ctx = browser.getContext();
-        await ctx.setHTTPCredentials({
-          username: command.username,
-          password: command.password,
-        });
+        if (command.dryRun) return dryRun(id, 'Set HTTP authentication credentials');
+        await browser.setHTTPCredentials({ username: command.username, password: command.password });
         return successResponse(id, { username: command.username });
       }
 
       case 'offline': {
-        if (command.dryRun) return dryRun(id, `Set offline mode: ${command.enabled}`);
-        const ctx = browser.getContext();
-        await ctx.setOffline(command.enabled);
-        return successResponse(id, { offline: command.enabled });
+        const enabled = command.offline ?? command.enabled ?? true;
+        if (command.dryRun) return dryRun(id, `Set offline mode: ${enabled}`);
+        await browser.setOffline(enabled);
+        return successResponse(id, { offline: enabled });
       }
 
+      case 'set_media':
       case 'emulatemedia': {
         if (command.dryRun) return dryRun(id, 'Emulate media settings');
-        const state: { media?: 'screen' | 'print' | null; colorScheme?: 'light' | 'dark' | 'no-preference' | null } = {};
-        if (command.media !== undefined) {
-          state.media = command.media === 'null' ? null : command.media;
-        }
-        if (command.colorScheme !== undefined) {
-          state.colorScheme = command.colorScheme === 'null' ? null : command.colorScheme;
-        }
+        const state: Parameters<BrowserManager['setMediaEmulation']>[0] = {};
+        if (command.media !== undefined) state.media = command.media === 'null' ? null : command.media;
+        if (command.colorScheme !== undefined) state.colorScheme = command.colorScheme === 'null' ? null : command.colorScheme;
+        if (command.reducedMotion !== undefined) state.reducedMotion = command.reducedMotion === 'null' ? null : command.reducedMotion;
         await browser.setMediaEmulation(state);
         return successResponse(id, {
-          media: command.media ?? null,
-          colorScheme: command.colorScheme ?? null,
+          media: command.media ?? null, colorScheme: command.colorScheme ?? null,
+          ...(command.reducedMotion !== undefined && { reducedMotion: command.reducedMotion }),
           inheritedByNewTabs: true,
         });
       }
@@ -1032,22 +1456,60 @@ export async function executeCommand(
       // State
       // =====================================================================
 
+      case 'state_list':
+      case 'state_show':
+      case 'state_rename':
+      case 'state_clear':
+      case 'state_clean':
+        if (command.dryRun) return dryRun(id, command.action.replace('_', ' '));
+        return successResponse(id, await executeStateFileAction(command));
+
+      case 'har_start':
+        if (command.dryRun) return dryRun(id, 'Start network HAR recording');
+        await startHAR(browser.getContext(), command.content);
+        return successResponse(id, { started: true });
+
+      case 'har_stop':
+        if (command.dryRun) return dryRun(id, 'Export network HAR recording');
+        if (!browser.isLaunched()) throw new Error('No HAR recording is active.');
+        return successResponse(id, await stopHAR(browser.getContext(), command.path));
+
       case 'state_save': {
-        if (command.dryRun) return dryRun(id, `Save browser state to "${command.path}"`);
-        const validPath = validateFilePath(command.path);
-        const ctx = browser.getContext();
-        await ctx.storageState({ path: validPath });
-        return successResponse(id, { path: validPath });
+        if (command.dryRun) return dryRun(id, `Save browser state to "${statePath(command)}"`);
+        const path = await saveBrowserState(browser.getPage(), command);
+        return successResponse(id, { path });
       }
 
       case 'state_load': {
-        if (command.dryRun) return dryRun(id, `Load browser state from "${command.path}"`);
-        return successResponse(id, {
-          message:
-            'Storage state must be applied at browser launch. Use `launch` with the `profile` option, or close and relaunch with the state file path. The state file path has been noted.',
-          path: command.path,
-        });
+        if (command.dryRun) return dryRun(id, `Load browser state from "${statePath(command)}"`);
+        const path = await loadBrowserState(browser.getPage(), command);
+        browser.invalidateSnapshotState();
+        return successResponse(id, { path, loaded: true });
       }
+
+      case 'auth_save':
+      case 'credentials_set':
+        if (command.dryRun) return dryRun(id, 'Save an encrypted authentication profile');
+        return successResponse(id, await saveAuthProfile(command));
+
+      case 'auth_list':
+      case 'credentials_list':
+        if (command.dryRun) return dryRun(id, 'List authentication profiles');
+        return successResponse(id, await listAuthProfiles());
+
+      case 'auth_show':
+      case 'credentials_get':
+        if (command.dryRun) return dryRun(id, 'Show authentication profile metadata');
+        return successResponse(id, await showAuthProfile(command.name));
+
+      case 'auth_delete':
+      case 'credentials_delete':
+        if (command.dryRun) return dryRun(id, 'Delete a named authentication profile');
+        return successResponse(id, await deleteAuthProfile(command.name));
+
+      case 'auth_login':
+        if (command.dryRun) return dryRun(id, 'Log in using a saved authentication profile');
+        return successResponse(id, await loginWithProfile(browser.getPage(), command));
 
       // =====================================================================
       // Debug
@@ -1136,7 +1598,8 @@ export async function executeCommand(
         if (!command.path) {
           return errorResponse(id, 'record start requires an output path');
         }
-        const status = await browser.startRecording(validateFilePath(command.path), command.fps);
+        const status = await browser.startRecording(validateFilePath(command.path), command.fps, command);
+        if (command.url) await browser.getPage().goto(command.url, { waitUntil: 'domcontentloaded' });
         return successResponse(id, { recording: true, ...status });
       }
 
@@ -1147,7 +1610,8 @@ export async function executeCommand(
         if (!command.path) {
           return errorResponse(id, 'record restart requires an output path');
         }
-        const result = await browser.restartRecording(validateFilePath(command.path), command.fps);
+        const result = await browser.restartRecording(validateFilePath(command.path), command.fps, command);
+        if (command.url) await browser.getPage().goto(command.url, { waitUntil: 'domcontentloaded' });
         return successResponse(id, {
           recording: true,
           restarted: true,
@@ -1191,7 +1655,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by ${subject}`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.name) opts.name = command.name;
         if (command.exact !== undefined) opts.exact = command.exact;
@@ -1228,7 +1692,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by text "${command.text}"`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.exact !== undefined) opts.exact = command.exact;
         const loc = page.getByText(command.text, opts);
@@ -1251,7 +1715,7 @@ export async function executeCommand(
           }
           return dryRun(id, `Get element by label "${command.text}"`);
         }
-        const page = browser.getPage();
+        const page = browser.getFrame();
         const opts: Record<string, unknown> = {};
         if (command.exact !== undefined) opts.exact = command.exact;
         const loc = page.getByLabel(command.text, opts);
@@ -1265,6 +1729,38 @@ export async function executeCommand(
         }
         const cnt = await loc.count();
         return successResponse(id, { label: command.text, count: cnt });
+      }
+
+      case 'getbyplaceholder':
+      case 'getbyalttext':
+      case 'getbytitle':
+      case 'getbytestid':
+      case 'nth': {
+        const subaction = command.subaction ?? 'click';
+        if (command.dryRun) return dryRun(id, semanticActionLabel(subaction, command.action, command.value));
+        const frame = browser.getFrame();
+        let locator: Locator;
+        switch (command.action) {
+          case 'getbyplaceholder':
+            locator = frame.getByPlaceholder(command.placeholder, { exact: command.exact });
+            break;
+          case 'getbyalttext':
+            locator = frame.getByAltText(command.text, { exact: command.exact });
+            break;
+          case 'getbytitle':
+            locator = frame.getByTitle(command.text, { exact: command.exact });
+            break;
+          case 'getbytestid':
+            locator = frame.getByTestId(command.testId);
+            break;
+          case 'nth':
+            locator = resolveLocator(command.selector, browser, frame).nth(command.index);
+            break;
+        }
+        return successResponse(id, {
+          subaction,
+          ...await executeSemanticLocatorSubaction(locator, subaction, command.value),
+        });
       }
 
       // =====================================================================
@@ -1351,6 +1847,21 @@ export async function executeCommand(
       // Cloak-Agent exclusive
       // =====================================================================
 
+      case 'stealth_binary': {
+        if (command.dryRun) return dryRun(id, 'Check installed Chromium version');
+        const selection = command.executablePath ? undefined : browser.getBrowserIdentity();
+        return successResponse(id, selection ?? resolveCloakBrowser(command.executablePath));
+      }
+
+      case 'stealth_license': {
+        if (command.dryRun) return dryRun(id, 'Validate the configured CloakBrowser Pro license');
+        const key = command.licenseFile ? await readLicenseFile(command.licenseFile) : process.env.CLOAKBROWSER_LICENSE_KEY;
+        if (!key) throw new Error('Set CLOAKBROWSER_LICENSE_KEY or pass --license-file.');
+        const info = await validateLicense(key);
+        if (!info) throw new Error('CloakBrowser could not validate the configured license.');
+        return successResponse(id, info);
+      }
+
       case 'stealth_status': {
         if (command.dryRun) {
           return dryRun(id, 'Navigate to bot.sannysoft.com and check stealth status');
@@ -1395,6 +1906,7 @@ export async function executeCommand(
 
         return successResponse(id, {
           url: 'https://bot.sannysoft.com',
+          browser: browser.getBrowserIdentity(),
           summary: { total, passed, failed },
           tests: results,
         });

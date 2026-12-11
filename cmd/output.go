@@ -10,6 +10,57 @@ import (
 // FormatResponse converts a daemon Response into a human-readable (or
 // machine-readable) string based on the active GlobalFlags.
 func FormatResponse(resp Response, flags GlobalFlags) string {
+	if !flags.ContentBoundaries && flags.MaxOutput == nil {
+		return formatResponse(resp, flags)
+	}
+	value := formatResponse(resp, flags)
+	origin := "unknown"
+	data, _ := resp.Data.(map[string]interface{})
+	for _, key := range []string{"origin", "finalUrl", "url"} {
+		if url, ok := data[key].(string); ok && url != "" {
+			origin = strings.Join(strings.Fields(url), "")
+			break
+		}
+	}
+	if flags.JSONOutput {
+		if !flags.ContentBoundaries {
+			return value
+		}
+		var payload map[string]json.RawMessage
+		if json.Unmarshal([]byte(value), &payload) == nil && payload != nil {
+			boundary, _ := json.Marshal(map[string]string{"nonce": generateID(), "origin": origin})
+			payload["_boundary"] = boundary
+			raw, _ := json.Marshal(payload)
+			return string(raw)
+		}
+		return value
+	}
+	// Format the page content itself so a character limit does not clip a JSON field name.
+	if resp.IsSuccess() && flags.Fields == "" {
+		for _, key := range []string{"tree", "snapshot", "text", "html"} {
+			if content, ok := data[key].(string); ok {
+				value = content
+				break
+			}
+		}
+		if result, ok := data["result"].(string); ok {
+			value = result
+		}
+	}
+	if flags.MaxOutput != nil && resp.IsSuccess() {
+		chars := []rune(value)
+		if limit := *flags.MaxOutput; len(chars) > limit {
+			value = fmt.Sprintf("%s\n[truncated: showing %d of %d chars. Use --max-output to adjust]", string(chars[:limit]), limit, len(chars))
+		}
+	}
+	if flags.ContentBoundaries && value != "" {
+		nonce := generateID()
+		return fmt.Sprintf("--- AGENT_BROWSER_PAGE_CONTENT nonce=%s origin=%s ---\n%s\n--- END_AGENT_BROWSER_PAGE_CONTENT nonce=%s ---", nonce, origin, value, nonce)
+	}
+	return value
+}
+
+func formatResponse(resp Response, flags GlobalFlags) string {
 	// Raw JSON mode: marshal the entire response.
 	if flags.JSONOutput {
 		if !resp.IsSuccess() {

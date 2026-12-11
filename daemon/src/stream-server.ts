@@ -152,6 +152,7 @@ export class StreamServer {
   constructor(
     private browser: BrowserManager,
     private port: number,
+    private allowsInput = () => true,
   ) {}
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -252,6 +253,10 @@ export class StreamServer {
       this.sendError(ws, streamMessageRejection(payload));
       return;
     }
+    if (message.type !== 'status' && !this.allowsInput()) {
+      this.sendError(ws, 'Input is disabled while an action policy or domain restriction is active.');
+      return;
+    }
 
     switch (message.type) {
       case 'input_mouse':
@@ -287,10 +292,10 @@ export class StreamServer {
 
   // ── Screencast ─────────────────────────────────────────────────────────────
 
-  async startScreencast(): Promise<void> {
+  async startScreencast(options?: Parameters<BrowserManager['startScreencast']>[2]): Promise<void> {
     const operation = this.screencastOperations.then(async () => {
       if (this.screencasting || this.stopping) return;
-      await this.browser.startScreencast(data => this.broadcastFrame(data), url => this.broadcastUrl(url));
+      await this.browser.startScreencast(data => this.broadcastFrame(data), url => this.broadcastUrl(url), options);
       this.screencasting = true;
     });
     this.screencastOperations = operation.catch(() => {});

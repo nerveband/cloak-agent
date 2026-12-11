@@ -1,100 +1,84 @@
-// Browser runtime selection: an installed, patched Chromium with its sandbox on.
-//
-// cloak-agent never downloads a browser. It launches the installed Google Chrome,
-// or the binary named by --executable-path / CLOAK_AGENT_EXECUTABLE_PATH (for
-// example a CloakBrowser build), and refuses any binary older than the Chromium
-// release that fixed CVE-2026-118306 (sandbox escape) and its companions.
-
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { binaryInfo } from 'cloakbrowser';
 
-/** First Chromium release with the fixes for CVE-2026-118306/-118331/-118344/-118348. */
-export const MIN_CHROMIUM_VERSION = '156.0.8078.73';
+/** Oldest supported CloakBrowser Pro Stable release. */
+export const MIN_CLOAKBROWSER_VERSION = '158.0.8127.36.1';
 
 const SEED_FILE = '.cloakbrowser-seed';
 const SEED_MIN = 10000;
 const SEED_MAX = 99999;
 
-/** Standard Google Chrome (stable) locations, matching Playwright's `chrome` channel. */
-export function systemChromePaths(
-  platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env,
-): string[] {
-  switch (platform) {
-    case 'darwin':
-      return [
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        ...(env.HOME ? [path.join(env.HOME, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome')] : []),
-      ];
-    case 'win32':
-      return [env.LOCALAPPDATA, env.PROGRAMFILES, env['PROGRAMFILES(X86)']]
-        .filter((dir): dir is string => Boolean(dir))
-        .map(dir => path.win32.join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-    default:
-      return ['/opt/google/chrome/chrome'];
+/** Resolve only a locally installed vendor build. The wrapper's cache query is read-only. */
+export function resolveCloakBrowser(explicit?: string, pin?: string, releaseChannel?: string) {
+  const channel = releaseChannel ?? process.env.CLOAKBROWSER_RELEASE_CHANNEL ?? 'stable';
+  if (channel !== 'stable' && channel !== 'preview') throw new Error('Invalid CloakBrowser release channel.');
+  const requested = pin ?? process.env.CLOAKBROWSER_VERSION;
+  const cached = binaryInfo(requested, channel);
+  const override = explicit ?? process.env.CLOAK_AGENT_EXECUTABLE_PATH ?? process.env.CLOAKBROWSER_BINARY_PATH;
+  const candidate = override || (cached.installed ? cached.binaryPath : null);
+  if (!candidate) {
+    throw new Error(`CloakBrowser ${requested ?? channel} is not installed. Install it with the vendor cloakbrowser install command, or configure CLOAK_AGENT_EXECUTABLE_PATH with an installed CloakBrowser build.`);
   }
+  let executable: string;
+  try {
+    executable = fs.realpathSync(candidate);
+    fs.accessSync(executable, fs.constants.X_OK);
+  } catch {
+    throw new Error(`CloakBrowser executable is missing or not executable: ${candidate}`);
+  }
+  if (/(?:^|[\\/])(?:Google Chrome(?:\.app)?|google-chrome(?:-stable)?)(?:[\\/]|$)/i.test(executable)) {
+    throw new Error('Stock Google Chrome is unsupported. Select a CloakBrowser executable.');
+  }
+  let cachedVersion: string | undefined;
+  if (cached.installed && cached.binaryPath && cached.version && fs.realpathSync(cached.binaryPath) === executable) {
+    cachedVersion = cached.version;
+  }
+  const version = assertCloakBrowser(executable, readBrowserVersionOutput(executable), cachedVersion);
+  if (requested && version !== requested) throw new Error(`Installed CloakBrowser ${version} does not match requested version ${requested}.`);
+  return { executable, version, minimumVersion: MIN_CLOAKBROWSER_VERSION, eligible: true, engine: 'cloakbrowser' as const };
 }
 
-/** The explicit executable if given, else the first installed Google Chrome. */
-export function resolveBrowserExecutable(explicit?: string): string {
-  if (explicit) {
-    if (!fs.existsSync(explicit)) {
-      throw new Error(`Browser executable not found: ${explicit}`);
-    }
-    return explicit;
-  }
-  const found = systemChromePaths().find(candidate => fs.existsSync(candidate));
-  if (!found) {
-    throw new Error(
-      'Google Chrome is not installed. Install Google Chrome, or pass --executable-path ' +
-      `(CLOAK_AGENT_EXECUTABLE_PATH) to a Chromium build >= ${MIN_CHROMIUM_VERSION}.`,
-    );
-  }
-  return found;
-}
-
-/** Parse the four-part Chromium version from `--version` output or a directory name. */
 export function parseChromiumVersion(text: string): string | null {
-  const match = /(\d+)\.(\d+)\.(\d+)\.(\d+)/.exec(text);
-  return match ? match.slice(1, 5).join('.') : null;
+  return /\b\d+\.\d+\.\d+\.\d+(?:\.\d+)?\b/.exec(text)?.[0] ?? null;
 }
 
-/** Negative when a < b, zero when equal, positive when a > b (first four parts). */
+/** Compare Chromium versions including the optional CloakBrowser build revision. */
 export function compareChromiumVersions(a: string, b: string): number {
   const left = a.split('.').map(Number);
   const right = b.split('.').map(Number);
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const diff = (left[i] ?? 0) - (right[i] ?? 0);
     if (diff !== 0) return diff;
   }
   return 0;
 }
 
-/** Read the Chromium version of a browser executable. */
-export function readChromiumVersion(executable: string): string | null {
+function readBrowserVersionOutput(executable: string): string {
   if (process.platform === 'win32') {
-    // chrome.exe --version prints nothing on Windows; its sibling directory is the version.
-    const entries = fs.readdirSync(path.dirname(executable));
-    const versions = entries.map(parseChromiumVersion).filter((v): v is string => v !== null);
-    return versions.sort(compareChromiumVersions).at(-1) ?? null;
+    // Chromium GUI executables cannot reliably write --version to stdout.
+    // The literal script reads Windows version resources without evaluating the path.
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '$v = (Get-Item -LiteralPath $env:CLOAK_VERSION_PROBE_EXE).VersionInfo; "$($v.ProductName) $($v.ProductVersion)"'],
+    { encoding: 'utf8', timeout: 15_000, windowsHide: true, env: { ...process.env, CLOAK_VERSION_PROBE_EXE: executable } }).trim();
   }
-  const output = execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 15_000 });
-  return parseChromiumVersion(output);
+  return execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 15_000 }).trim();
 }
 
-/** Throw unless the executable reports a Chromium version at or above the floor. */
-export function assertPatchedChromium(executable: string, version = readChromiumVersion(executable)): string {
-  if (!version) {
-    throw new Error(`Could not read the Chromium version of ${executable}; refusing to launch an unverified browser.`);
+export function assertCloakBrowser(executable: string, reported: string, cachedVersion?: string): string {
+  const version = parseChromiumVersion(reported);
+  const chromium = /^Chromium\s/i.test(reported);
+  const vendorBrand = /^CloakBrowser\b/i.test(reported);
+  const cachedMatch = chromium && !!cachedVersion && (cachedVersion === version || cachedVersion.split('.').slice(0, 4).join('.') === version);
+  if (!version || !(vendorBrand || cachedMatch || chromium && version.split('.').length === 5)) {
+    throw new Error(`Expected a CloakBrowser executable at ${executable}. Stock Google Chrome and generic Chromium are unsupported.`);
   }
-  if (compareChromiumVersions(version, MIN_CHROMIUM_VERSION) < 0) {
-    throw new Error(
-      `${executable} is Chromium ${version}, older than ${MIN_CHROMIUM_VERSION} ` +
-      '(CVE-2026-118306 sandbox escape). Update the browser or point --executable-path at a patched build.',
-    );
+  const vendorVersion = cachedMatch ? cachedVersion! : version;
+  if (compareChromiumVersions(vendorVersion, MIN_CLOAKBROWSER_VERSION) < 0) {
+    throw new Error(`CloakBrowser ${vendorVersion} is older than the supported vendor release ${MIN_CLOAKBROWSER_VERSION}.`);
   }
-  return version;
+  return vendorVersion;
 }
 
 /**

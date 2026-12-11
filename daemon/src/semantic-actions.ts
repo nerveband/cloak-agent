@@ -49,6 +49,8 @@ export async function executeSemanticLocatorSubaction(
       const count = await loc.count();
       return { count };
     }
+    case 'text':
+      return { text: await loc.innerText() };
     case 'click':
       await loc.click();
       return { clicked: true };

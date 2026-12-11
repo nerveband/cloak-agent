@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
+
 	"testing"
 )
 
@@ -139,6 +141,59 @@ func TestParseArgs_TabIDsLabelsAndNetworkFilters(t *testing.T) {
 	}
 	assertEq(t, requests, "method", "POST")
 	assertEq(t, requests, "status", "2xx")
+}
+
+func TestParseArgs_SnapshotText(t *testing.T) {
+	m, err := ParseArgs([]string{"snapshot", "-i", "--text"})
+	if err != nil || m["action"] != "snapshot" || m["textOnly"] != true || m["interactive"] != true {
+		t.Fatalf("snapshot text parse = %v, %v", m, err)
+	}
+	if _, err := ParseArgs([]string{"snapshot", "--text", "--delta"}); err == nil {
+		t.Fatal("snapshot text requires a full tree without revision metadata")
+	}
+}
+
+func TestParseArgs_OpenWithWrapperOptions(t *testing.T) {
+	m, err := ParseArgs([]string{"open", "example.com", "--proxy", "socks5://127.0.0.1:1080",
+		"--proxy-bypass", "127.0.0.1", "--no-stealth-args", "--timezone-id", "America/Chicago",
+		"--user-data-dir", "/tmp/profile", "--browser-version", "159.0.8154.59", "--release-channel", "stable",
+		"--color-scheme", "dark", "--license-file", "/tmp/license", "--launch-options", `{"slowMo":10}`, "--wait", "load"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, expected := range map[string]interface{}{
+		"action": "launch", "url": "https://example.com", "proxy": "socks5://127.0.0.1:1080",
+		"proxyBypass": "127.0.0.1", "stealthArgs": false, "timezone": "America/Chicago",
+		"userDataDir": "/tmp/profile", "browserVersion": "159.0.8154.59", "releaseChannel": "stable",
+		"colorScheme": "dark", "licenseFile": "/tmp/license", "waitUntil": "load",
+	} {
+		if m[key] != expected {
+			t.Errorf("%s = %v, want %v", key, m[key], expected)
+		}
+	}
+	if opts, ok := m["launchOptions"].(map[string]interface{}); !ok || opts["slowMo"] != float64(10) {
+		t.Errorf("unexpected launch options %v", m["launchOptions"])
+	}
+	if _, err := ParseArgs([]string{"open", "example.com", "--proxy", "http://user:example@localhost:3128"}); err == nil {
+		t.Fatal("expected CLI to reject inline credentials")
+	}
+}
+
+func TestParseArgs_StartWithChromiumFlags(t *testing.T) {
+	m, err := ParseArgs([]string{"open", "https://example.com", "--profile", "./test-profile", "--state", "saved.json",
+		"--args", "--disable-features=Translate,HttpsUpgrades,--disable-gpu\n--window-size=640,480",
+		"--init-script", "first.js", "--init-script", "second.js"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, m, "userDataDir", "./test-profile")
+	assertEq(t, m, "storageState", "saved.json")
+	if fmt.Sprint(m["args"]) != "[--disable-features=Translate,HttpsUpgrades --disable-gpu --window-size=640,480]" {
+		t.Fatalf("unexpected browser arguments %v", m["args"])
+	}
+	if fmt.Sprint(m["initScripts"]) != "[first.js second.js]" {
+		t.Fatalf("unexpected bootstrap scripts %v", m["initScripts"])
+	}
 }
 
 func TestParseArgs_LaunchWithOptions(t *testing.T) {
@@ -825,7 +880,7 @@ func TestParseRecordCommands(t *testing.T) {
 		{"record", "start"},
 		{"record", "start", "demo.webm", "--fps"},
 		{"record", "start", "demo.webm", "--fps", "fast"},
-		{"record", "start", "a.webm", "b.webm"},
+		{"record", "start", "a.webm", "https://example.test", "extra"},
 		{"record", "start", "demo.webm", "--container", "webm"},
 		{"record", "stop", "--fps", "30"},
 		{"record", "unknown"},
@@ -867,7 +922,7 @@ func TestLaunchDoesNotSilentlyDropFeatureFlags(t *testing.T) {
 }
 
 func TestWebMCPRejectsInvalidArguments(t *testing.T) {
-	for _, args := range [][]string{{"webmcp", "call"}, {"webmcp", "call", "tool", "[]"}, {"webmcp", "list", "extra"}} {
+	for _, args := range [][]string{{"webmcp", "call"}, {"webmcp", "call", "tool", "[]"}, {"webmcp", "list", "one", "extra"}} {
 		if _, err := ParseArgs(args); err == nil {
 			t.Fatalf("accepted invalid WebMCP request: %v", args)
 		}
@@ -886,10 +941,265 @@ func TestSnapshotAndConditionalScreenshotOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"snapshot", "--unknown"}, {"snapshot", "-s"}, {"snapshot", "-d", "-1"},
 		{"screenshot", "--threshold", "0.1"}, {"screenshot", "--if-changed", "--threshold", "NaN"},
-		{"screenshot", "--if-changed", "--threshold", "1.1"}, {"screenshot", "a.png", "b.png"}, {"screenshot", "--unknown"},
+		{"screenshot", "--if-changed", "--threshold", "1.1"}, {"screenshot", "a.png", "b.png", "c.png"}, {"screenshot", "--unknown"},
 	} {
 		if _, err := ParseArgs(args); err == nil {
 			t.Fatalf("expected validation error for %v", args)
 		}
+	}
+}
+
+func TestClickButtonAndModifiers(t *testing.T) {
+	for _, action := range []string{"click", "dblclick"} {
+		command, err := ParseArgs([]string{action, "@e1", "--button", "middle", "--modifiers", "ctrl,Shift"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertEq(t, command, "action", action)
+		assertEq(t, command, "button", "middle")
+		assertEq(t, command, "modifiers", []string{"Control", "Shift"})
+	}
+	for _, args := range [][]string{
+		{"click", "@e1", "--button"},
+		{"click", "@e1", "--button", "back"},
+		{"dblclick", "@e1", "--modifiers", "shift,unknown"},
+		{"dblclick", "@e1", "--unknown"},
+	} {
+		if _, err := ParseArgs(args); err == nil {
+			t.Errorf("expected invalid click arguments to fail: %v", args)
+		}
+	}
+}
+
+func TestParseScopedCookies(t *testing.T) {
+	command, err := ParseArgs([]string{
+		"cookies", "set", "fixture", "value", "--url", "https://example.com",
+		"--http-only", "--secure", "--same-site", "Strict", "--expires", "1839000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := command["cookies"].([]map[string]interface{})
+	assertEq(t, cookies[0], "url", "https://example.com")
+	assertEq(t, cookies[0], "httpOnly", true)
+	assertEq(t, cookies[0], "secure", true)
+	assertEq(t, cookies[0], "sameSite", "Strict")
+	assertEq(t, cookies[0], "expires", 1839000000)
+	if _, err := ParseArgs([]string{"cookies", "set", "fixture", "value", "--same-site", "invalid"}); err == nil {
+		t.Fatal("expected an invalid SameSite value to fail")
+	}
+}
+
+func TestChromiumParityCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want map[string]interface{}
+	}{
+		{[]string{"find", "role", "button", "--name", "First", "--exact"}, map[string]interface{}{"subaction": "click", "name": "First", "exact": true}},
+		{[]string{"find", "placeholder", "Search", "fill", "--", "--exact"}, map[string]interface{}{"action": "getbyplaceholder", "value": "--exact"}},
+		{[]string{"find", "nth", "-1", ".item", "text"}, map[string]interface{}{"action": "nth", "index": -1, "selector": ".item"}},
+		{[]string{"network", "har", "start", "--content", "none"}, map[string]interface{}{"action": "har_start", "content": "none"}},
+		{[]string{"state", "save", "--name", "checkout"}, map[string]interface{}{"action": "state_save", "sessionName": "checkout"}},
+		{[]string{"state", "clean", "--older-than", "14"}, map[string]interface{}{"action": "state_clean", "days": 14}},
+		{[]string{"tab", "list"}, map[string]interface{}{"action": "tab_list"}},
+		{[]string{"tab", "close", "1"}, map[string]interface{}{"action": "tab_close", "index": 1}},
+		{[]string{"select", "#pick", "--by=label", "One", "Two"}, map[string]interface{}{"action": "select", "by": "label"}},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			got, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range tc.want {
+				assertEq(t, got, key, want)
+			}
+		})
+	}
+}
+
+func TestLiteralArgumentsSkipGlobalFlags(t *testing.T) {
+	flags, args := ParseGlobalFlags([]string{"--output", "json", "find", "placeholder", "Search", "fill", "--", "--session", "literal"})
+	if !flags.JSONOutput || flags.Session != "default" {
+		t.Fatalf("incorrect global flags: %+v", flags)
+	}
+	command, err := ParseArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, command, "value", "--session literal")
+}
+
+func TestCaptureParityParser(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"snapshot", "-i", "-C"}, "cursor", true},
+		{[]string{"screenshot", "#target", "shot.png", "--annotate"}, "selector", "#target"},
+		{[]string{"screenshot", "shot.png", "-f"}, "fullPage", true},
+		{[]string{"diff", "snapshot", "-i", "--urls"}, "urls", true},
+		{[]string{"diff", "url", "http://example.test/", "http://example.test/other", "--screenshot", "--full"}, "fullPage", true},
+		{[]string{"diff", "screenshot", "-b", "before.png", "--output", "after.png"}, "action", "diff_screenshot"},
+	} {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			_, args := ParseGlobalFlags(test.args)
+			command, err := ParseArgs(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, test.key, test.want)
+		})
+	}
+	if _, err := ParseArgs([]string{"diff", "url", "a", "b", "--full"}); err == nil {
+		t.Fatal("invalid diff URL flags accepted")
+	}
+}
+
+func TestBrowserSettingsParityParser(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"tab", "keep", "frozen", "t2"}, "tabId", "t2"},
+		{[]string{"window", "new"}, "action", "window_new"},
+		{[]string{"clipboard", "write", "one", "two"}, "text", "one two"},
+		{[]string{"set", "permissions", "clipboard-read"}, "action", "permissions"},
+		{[]string{"set", "viewport", "800", "600", "1.5"}, "deviceScaleFactor", 1.5},
+		{[]string{"set", "media", "dark", "reduced-motion"}, "reducedMotion", "reduce"},
+		{[]string{"set", "offline"}, "enabled", true},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			command, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, tc.key, tc.want)
+		})
+	}
+}
+
+func TestRestoreAndAuthParser(t *testing.T) {
+	for _, args := range [][]string{
+		{"--session", "fixture", "--restore", "open", "http://localhost:8080"},
+		{"--restore", "fixture", "open", "http://localhost:8080"},
+	} {
+		flags, rest := ParseGlobalFlags(args)
+		if !flags.Restore {
+			t.Fatal("missing restore setting")
+		}
+		command, err := ParseArgs(rest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyGlobalCommandFlags(command, flags); err != nil {
+			t.Fatal(err)
+		}
+		if restore := command["restore"].(map[string]string); restore["name"] != "fixture" {
+			t.Fatalf("wrong restore setting: %v", restore)
+		}
+	}
+	auth, err := ParseArgs([]string{"auth", "save", "fixture", "--url", "https://example.com", "--username", "example", "--password-stdin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, auth, "_passwordStdin", true)
+	cookies, err := ParseArgs([]string{"cookies", "set", "--curl", "cookies.txt", "--domain", "example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, cookies, "action", "cookies_import")
+}
+
+func TestNetworkAndDebuggingArguments(t *testing.T) {
+	tests := []struct {
+		args []string
+		want map[string]interface{}
+	}{
+		{[]string{"network", "route", "**/api/*", "--body", "{}", "--allow-origin", "https://app.invalid", "--resource-type", "xhr,fetch"},
+			map[string]interface{}{"action": "route", "handler": "fulfill", "allowOrigin": "https://app.invalid"}},
+		{[]string{"network", "requests", "--clear"}, map[string]interface{}{"action": "requests", "clear": true}},
+		{[]string{"network", "response-body", "/api"}, map[string]interface{}{"action": "responsebody", "url": "/api"}},
+		{[]string{"open", "--enable", "react-devtools", "https://app.invalid"}, map[string]interface{}{"action": "navigate", "url": "https://app.invalid"}},
+		{[]string{"react", "inspect", "2"}, map[string]interface{}{"action": "react_inspect", "fiberId": int64(2)}},
+		{[]string{"react", "suspense", "--only-dynamic"}, map[string]interface{}{"action": "react_suspense", "onlyDynamic": true}},
+		{[]string{"web-vitals", "https://app.invalid"}, map[string]interface{}{"action": "vitals", "url": "https://app.invalid"}},
+		{[]string{"a11y", "--tags", "wcag2a", "-s", "main"}, map[string]interface{}{"action": "a11y", "tags": "wcag2a", "selector": "main"}},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			got, err := ParseArgs(test.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, value := range test.want {
+				assertEq(t, got, key, value)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"network", "route", "**/api/*", "--allow-origin", "https://app.invalid"},
+		{"open", "--enable"}, {"react", "inspect", "-1"}, {"a11y", "--selector"},
+	} {
+		if _, err := ParseArgs(args); err == nil {
+			t.Errorf("expected validation error for %q", args)
+		}
+	}
+}
+
+func TestChromiumContractCommands(t *testing.T) {
+	cases := []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"open", "example.test"}, "url", "https://example.test"},
+		{[]string{"eval", "-b", "MSArIDI="}, "expression", "1 + 2"},
+		{[]string{"eval", "--stdin"}, "_scriptStdin", true},
+		{[]string{"mouse", "wheel", "2", "-3"}, "deltaX", -3},
+		{[]string{"session"}, "action", "session_info"},
+		{[]string{"webmcp", "invoke", "example", "--detach"}, "detach", true},
+		{[]string{"removeinitscript", "init-1"}, "identifier", "init-1"},
+		{[]string{"stream", "enable", "--port", "0"}, "port", 0},
+		{[]string{"batch", "--omit-command", `eval '1 + 2'`, `["get","title"]`}, "omitCommand", true},
+		{[]string{"flow", "run", "example", "--allow-write", "s2r1"}, "allowWrite", "s2r1"},
+	}
+	for _, item := range cases {
+		t.Run(strings.Join(item.args, " "), func(t *testing.T) {
+			command, err := ParseArgs(item.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, item.key, item.want)
+		})
+	}
+}
+
+func TestFlowRunFiltersKeepCommandScope(t *testing.T) {
+	flags, rest := ParseGlobalFlags([]string{"--json", "flow", "run", "review", "--fields", "name", "--where", "name=fix", "--limit", "1"})
+	if !flags.JSONOutput || flags.Fields != "" || flags.Limit != 0 {
+		t.Fatalf("unexpected global flags: %+v", flags)
+	}
+	command, err := ParseArgs(rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, command, "fields", "name")
+	assertEq(t, command, "limit", uint64(1))
+	assertEq(t, command, "where", map[string]string{"name": "fix"})
+}
+
+func TestInspectCommand(t *testing.T) {
+	command, err := ParseArgs([]string{"inspect"})
+	if err != nil || command["action"] != "inspect" {
+		t.Fatalf("inspect command = %v, %v", command, err)
+	}
+	command, err = ParseArgs([]string{"inspect", "--no-open"})
+	if err != nil || command["noOpen"] != true {
+		t.Fatalf("inspect --no-open command = %v, %v", command, err)
+	}
+	if _, err := ParseArgs([]string{"inspect", "--port", "3000"}); err == nil {
+		t.Fatal("inspect accepted a fixed port")
 	}
 }

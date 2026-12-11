@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 	"github.com/nerveband/cloak-agent/cmd/update"
 )
 
-var Version = "0.6.0"
+var Version = "0.7.0"
 
 func Execute(args []string) error {
 	if handled, err := dispatchInstalled(args); handled || err != nil {
@@ -29,6 +30,12 @@ func Execute(args []string) error {
 	}
 
 	flags, remaining := ParseGlobalFlags(args)
+	if err := loadSafetyFlags(&flags); err != nil {
+		return NewCLIError("validation_error", err.Error(), "Run 'cloak-agent --help' for valid arguments.", false, ExitValidation)
+	}
+	if flags.Namespace != "" || os.Getenv("CLOAK_AGENT_NAMESPACE") != "" {
+		defer setTemporaryEnv("CLOAK_AGENT_NAMESPACE", flags.Namespace)()
+	}
 	if flags.JSONOutput || (!flags.HumanOutput && WantsJSON(args)) {
 		flags.JSONOutput = true
 	}
@@ -129,9 +136,47 @@ func Execute(args []string) error {
 	}
 
 	ensureCommandID(command)
+	if err := applySafetyFlags(command, flags); err != nil {
+		return err
+	}
 	if err := applyGlobalCommandFlags(command, flags); err != nil {
 		return err
 	}
+	if command["action"] == "batch" {
+		if err := readBatch(command); err != nil {
+			return err
+		}
+	}
+	if command["action"] == "screenshot" && len(remaining) > 0 && remaining[0] == "screenshot" && command["path"] == nil && command["screenshotDir"] == nil {
+		directory := os.Getenv("CLOAK_AGENT_SCREENSHOT_DIR")
+		if directory == "" {
+			directory = filepath.Join(GetAppDir(), "tmp", "screenshots")
+		}
+		command["screenshotDir"] = directory
+	}
+	if useStdin, _ := command["_scriptStdin"].(bool); useStdin {
+		delete(command, "_scriptStdin")
+		const maxScriptBytes = 1024 * 1024
+		source, err := io.ReadAll(io.LimitReader(os.Stdin, maxScriptBytes+1))
+		if err != nil || len(source) > maxScriptBytes {
+			return fmt.Errorf("could not read script from standard input")
+		}
+		command["expression"] = string(source)
+	}
+	if useStdin, _ := command["_passwordStdin"].(bool); useStdin {
+		delete(command, "_passwordStdin")
+		if flags.DryRun {
+			command["password"] = ""
+		} else {
+			const maxPasswordBytes = 64 * 1024
+			secret, err := io.ReadAll(io.LimitReader(os.Stdin, maxPasswordBytes+1))
+			if err != nil || len(secret) > maxPasswordBytes {
+				return fmt.Errorf("could not read password from standard input")
+			}
+			command["password"] = strings.TrimSuffix(strings.TrimSuffix(string(secret), "\n"), "\r")
+		}
+	}
+
 	if err := prepareTailgate(command, flags); err != nil {
 		return err
 	}
@@ -146,6 +191,11 @@ func Execute(args []string) error {
 		defer restoreHeadedEnv()
 	}
 
+	if action, _ := command["action"].(string); flags.JSONOutput &&
+		(action == "react_tree" || action == "react_suspense" || action == "react_renders_stop") {
+		command["json"] = true
+	}
+
 	// Marshal to JSON
 	jsonBytes, err := json.Marshal(command)
 	if err != nil {
@@ -157,11 +207,14 @@ func Execute(args []string) error {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") {
+	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" || action == "responsebody" || action == "flow_save" || action == "flow_run" {
 		if flags.Timeout > 0 {
 			command["timeout"] = flags.Timeout
 		}
 		if value, ok := command["timeout"].(float64); ok {
+			timeout = time.Duration(value)*time.Millisecond + 2*time.Second
+		}
+		if value, ok := command["timeout"].(uint64); ok {
 			timeout = time.Duration(value)*time.Millisecond + 2*time.Second
 		}
 		if value, ok := command["timeout"].(int); ok {
@@ -191,6 +244,38 @@ func Execute(args []string) error {
 		}
 		return fmt.Errorf("invalid response from daemon: %w", err)
 	}
+	if flags.ConfirmInteractive {
+		resp, err = confirmInteractively(resp, flags.Session, timeout)
+		if err != nil {
+			return err
+		}
+	}
+
+	if command["action"] == "batch" && resp.IsSuccess() {
+		results, _ := resp.Data.([]interface{})
+		failed := false
+		for _, value := range results {
+			item, _ := value.(map[string]interface{})
+			success, _ := item["success"].(bool)
+			failed = failed || !success
+			if !flags.JSONOutput {
+				if success {
+					fmt.Println(FormatResponse(Response{OK: true, Data: item["result"]}, flags))
+				} else {
+					fmt.Fprintln(os.Stderr, "Error:", item["error"])
+				}
+			}
+		}
+		if flags.JSONOutput {
+			if err := json.NewEncoder(os.Stdout).Encode(results); err != nil {
+				return err
+			}
+		}
+		if failed {
+			return silentExit(ExitInternal)
+		}
+		return nil
+	}
 
 	if !resp.IsSuccess() {
 		if pendingTailgateRoute != "" {
@@ -199,9 +284,13 @@ func Execute(args []string) error {
 			// error; a later doctor/stop still fails closed if it cannot verify it.
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
 		}
+		if flags.ContentBoundaries {
+			PrintResponse(resp, flags)
+			return silentExit(ExitInternal)
+		}
 		return NewCLIError("command_failed", resp.Error, "Inspect the command response, re-snapshot stale refs, or run with --dry-run before mutating actions.", false, ExitInternal)
 	}
-	if pendingTailgateRoute != "" {
+	if pendingTailgateRoute != "" && pendingConfirmation(resp.Data) == nil {
 		state, stateErr := readTailgateState(flags.Session)
 		if stateErr != nil {
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
@@ -213,7 +302,7 @@ func Execute(args []string) error {
 			return fmt.Errorf("tailgate launch succeeded but its recovery state could not be recorded")
 		}
 	}
-	if action, _ := command["action"].(string); action == "launch" && pendingTailgateRoute == "" && !flags.DryRun {
+	if action, _ := command["action"].(string); action == "launch" && pendingTailgateRoute == "" && !flags.DryRun && pendingConfirmation(resp.Data) == nil {
 		// Direct launches keep only the named profile in a private per-session
 		// descriptor. Proxy/host material is never persisted here; routed launches
 		// use the separate Tailgate descriptor above.
@@ -222,14 +311,19 @@ func Execute(args []string) error {
 			return fmt.Errorf("direct launch succeeded but its profile state could not be recorded")
 		}
 	}
-	if action, _ := command["action"].(string); action == "close" && !flags.DryRun {
+	if action, _ := command["action"].(string); action == "close" && !flags.DryRun && pendingConfirmation(resp.Data) == nil {
 		if err := cleanupTailgateAfterClose(flags.Session); err != nil {
 			return err
 		}
 	}
 
 	// Format and print only after all local recovery bookkeeping succeeds.
-	PrintResponse(resp, flags)
+	if data, ok := resp.Data.(map[string]interface{}); command["action"] == "inspect" && ok &&
+		data["opened"] == true && !flags.JSONOutput && !flags.ContentBoundaries && flags.Fields == "" && flags.MaxOutput == nil {
+		fmt.Printf("Opened DevTools: %s\n", data["url"])
+	} else {
+		PrintResponse(resp, flags)
+	}
 
 	// Show update notice if available (non-blocking)
 	if updateCh != nil {
@@ -252,8 +346,13 @@ func executeSpecialCommand(command map[string]interface{}, flags GlobalFlags) (b
 	}
 
 	switch action {
+	case "close_all":
+		return true, closeAllSessions(flags)
 	case "session_list":
 		return true, handleSessionList(flags)
+	case "session_info":
+		printSpecialResponse(flags, map[string]interface{}{"session": flags.Session})
+		return true, nil
 	case "daemon_start":
 		return true, handleDaemonStart(flags)
 	case "daemon_stop":
@@ -287,6 +386,29 @@ func applyGlobalCommandFlags(command map[string]interface{}, flags GlobalFlags) 
 		command["dryRun"] = true
 	}
 	action, _ := command["action"].(string)
+	if flags.Restore || len(flags.RestoreOptions) > 0 {
+		options := flags.RestoreOptions
+		if options == nil {
+			options = make(map[string]string)
+		}
+		if flags.Restore {
+			key := flags.RestoreKey
+			if key == "" {
+				key = flags.Session
+			}
+			options["name"] = key
+		}
+		command["restore"] = options
+	}
+	if flags.CaptureFlow {
+		command["captureFlow"] = true
+	}
+	if flags.Relaunch {
+		command["relaunch"] = true
+	}
+	if flags.Annotate && action == "screenshot" {
+		command["annotate"] = true
+	}
 	if flags.Headed && action == "launch" {
 		command["headless"] = false
 	}
@@ -367,6 +489,59 @@ func handleInstall(args []string) error {
 		return err
 	}
 	fmt.Printf("Installed complete release %s at %s. Command: %s\n", Version, GetAppDir(), filepath.Join(GetAppDir(), "bin", update.BinaryName()))
+	return nil
+}
+
+func closeAllSessions(flags GlobalFlags) error {
+	var closed []string
+	entries, err := os.ReadDir(GetSocketDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		session, ok := strings.CutSuffix(entry.Name(), ".pid")
+		if !ok || !IsDaemonRunning(session) {
+			continue
+		}
+		if !flags.DryRun {
+			command := map[string]interface{}{"id": generateID(), "action": "close"}
+			if err := applySafetyFlags(command, flags); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(command)
+			if err != nil {
+				return err
+			}
+			raw, err := SendCommand(session, payload, defaultTimeout)
+			if err != nil {
+				return fmt.Errorf("close session %s: %w", session, err)
+			}
+			var result Response
+			if err := json.Unmarshal(raw, &result); err != nil {
+				return fmt.Errorf("read close response for %s: %w", session, err)
+			}
+			if pendingConfirmation(result.Data) != nil {
+				if !flags.ConfirmInteractive {
+					return fmt.Errorf("close session %s is waiting for confirmation", session)
+				}
+				result, err = confirmInteractively(result, session, defaultTimeout)
+				if err != nil {
+					return err
+				}
+			}
+			if !result.IsSuccess() {
+				return fmt.Errorf("close session %s: %s", session, result.Error)
+			}
+			if err := cleanupTailgateAfterClose(session); err != nil {
+				return err
+			}
+		}
+		closed = append(closed, session)
+	}
+	if closed == nil {
+		closed = []string{}
+	}
+	printSpecialResponse(flags, map[string]interface{}{"sessions": closed, "dryRun": flags.DryRun})
 	return nil
 }
 
@@ -645,13 +820,19 @@ Interaction:
   keydown|keyup <key>            Hold or release a keyboard key
   keyboard type|inserttext <txt> Input text into the focused element
   hover, focus, check, uncheck   Element interactions
-  select <ref> <value>           Select dropdown option
+  select <ref> <value...>        Select one or more dropdown options (--by value|label)
+  tap <ref>                      Tap an element with touch input
+  find <locator> <value> [action] Locate by role, text, label, placeholder, alt, title, or testid
+  find first|last <selector>    Act on the first or last match
+  find nth <index> <selector>   Act on a zero-based match (negative counts from the end)
   scroll up|down|left|right <n>  Scroll page
 
 Inspection:
   snapshot [-i] [-c] [-d N]      Get page structure with @refs
   snapshot --max-depth N         Alias for snapshot -d N
+  snapshot --urls                Include link destinations in snapshots
   snapshot --delta [--full]      Return baseline, unchanged revision, or line patch
+  snapshot --text                Return only the tree, with actionable refs
   read [url]                     Read agent-friendly rendered page text
   get title|url|text|html|value  Get page/element info
   get styles <ref>               Get computed styles
@@ -660,17 +841,33 @@ Inspection:
     [--threshold 0..1]          Allow a fraction of changed pixels
   is visible|enabled|checked     Check element state
 
+Debugging:
+  open [url] --enable react-devtools
+  inspect [--no-open]
+  react tree|inspect|renders|suspense
+  a11y [url] [--tags csv] [--selector css]
+  vitals [url]                   Measure Core Web Vitals
+  network route <pattern>        Mock or block requests
+  network responsebody <pattern> Wait for a matching response and read its body
+
 Daemon / sessions:
   daemon start|stop|restart      Manage persistent daemon for a session
   daemon status|logs             Inspect daemon state and logs
   session list                   List known sessions
   doctor                         Check install, daemon, Node, browser runtime, and ffmpeg
+  state save|load <path>         Save or replay browser storage
+  state save|load --name <name>  Save or replay a managed state file
+  state list|show|rename         Inspect or rename managed state files
+  state clear <name>|--all       Delete managed state files
+  state clean --older-than <days> Delete older managed state files
 
 Recording:
   record start <path> [--fps N]  Record the current page to WebM/MP4 (default 30 fps)
   record restart <path> [--fps N] Replace the active take, keeping the old file
   record stop                    Finalize the recording
   trace start|stop <path>        Playwright trace recording
+  network har start              Record network traffic (--content all|text|none)
+  network har stop [path]        Export the HAR
 
 WebMCP:
   webmcp list [--frame <selector>] List tools in the active or selected secure frame
@@ -707,6 +904,13 @@ Updates:
 
 Global Flags:
   --session <name>               Use named session (default: "default")
+  --namespace <name>             Isolate daemon endpoints and saved sessions
+  --allowed-domains <list>       Restrict a local browser to listed hosts
+  --action-policy <path>         Load JSON action allow, deny, and confirm rules
+  --confirm-actions <list>       Require approval for listed actions
+  --confirm-interactive          Prompt on the terminal and deny in pipelines
+  --content-boundaries           Mark page-derived output with a nonce
+  --max-output <chars>           Limit human page output
   --output json                  Stable machine-readable output
   --output human                 Force human output even when stdout is piped
   --json                         Alias for --output json
@@ -729,8 +933,15 @@ Exit codes:
   0 success, 64 validation/input, 69 daemon/browser/network, 70 timeout, 1 internal/command failure
 
 Launch flags:
-  --profile <name>               Persistent profile name
-  --proxy <url>                  Proxy server
+  --profile <name|path>          Named profile or dedicated profile directory
+  --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
+  --proxy-bypass <hosts>         Comma-separated proxy exclusions
+  --user-data-dir <path>         Explicit persistent Chromium profile directory
+  --browser-version <version>   Require a matching locally installed build
+  --release-channel <name>       stable or preview (preview needs a local executable)
+  --license-file <path>          Read a CloakBrowser license from a private file
+  --color-scheme <name>          light, dark, or no-preference
+  --no-stealth-args              Skip automatic fingerprint seed and platform flags
   --timezone <tz>                Context timezone, e.g. America/New_York
   --locale <tag>                 Locale, e.g. en-US
   --viewport <WxH>               Viewport, e.g. 1440x900
@@ -745,12 +956,15 @@ Launch flags:
   --gpu-renderer <name>          Override GPU renderer
   --user-agent <ua>              Override user agent
   --executable-path <path>       Use a specific browser executable
-  --storage-state <path>         Apply Playwright storage state on launch
+  --state <path>                 Apply storage state on launch (alias --storage-state)
+  --init-script <path>           Add a script before page code runs (repeatable)
   --ignore-https-errors          Ignore TLS certificate errors
   --ca-cert <path>               Trust a CA certificate or PEM bundle (Linux; requires certutil)
   --no-ca-cert                   Clear CA trust for the new launch
   --context-options <json>       Extra Playwright context options JSON object
+  --launch-options <json>        Playwright timeout, slowMo, and signal handling
   --arg <flag>                   Extra Chromium/CloakBrowser arg (repeatable)
+  --args <flags>                 Newline-separated switches, or commas before a switch
   --webmcp                       Enable experimental WebMCP capability detection
   --no-webmcp                    Do not add WebMCP feature flags
 

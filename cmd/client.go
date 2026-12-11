@@ -71,6 +71,14 @@ func GetAppDir() string {
 // GetSocketDir returns the socket directory, checking CLOAK_AGENT_SOCKET_DIR
 // env var first and falling back to GetAppDir().
 func GetSocketDir() string {
+	base := socketBaseDir()
+	if namespace := normalizeNamespace(os.Getenv("CLOAK_AGENT_NAMESPACE")); namespace != "" {
+		return filepath.Join(base, "namespaces", namespace, "run")
+	}
+	return base
+}
+
+func socketBaseDir() string {
 	if dir := os.Getenv("CLOAK_AGENT_SOCKET_DIR"); dir != "" {
 		return dir
 	}
@@ -85,6 +93,9 @@ func GetSocketDir() string {
 // GetPortForSession hashes a session into the IANA dynamic port range.
 // Keep this algorithm and its test vectors in sync with daemon/src/daemon.ts.
 func GetPortForSession(session string) int {
+	if namespace := normalizeNamespace(os.Getenv("CLOAK_AGENT_NAMESPACE")); namespace != "" {
+		session = namespace + ":" + session
+	}
 	hash := sha256.Sum256([]byte(session))
 	value := binary.BigEndian.Uint16(hash[:2])
 	return 49152 + (int(value) % 16384)
@@ -284,7 +295,7 @@ func StartDaemon(session string) error {
 	cmd.Env = append(os.Environ(),
 		"CLOAK_AGENT_DAEMON=1",
 		"CLOAK_AGENT_SESSION="+session,
-		"CLOAK_AGENT_SOCKET_DIR="+socketDir,
+		"CLOAK_AGENT_SOCKET_DIR="+socketBaseDir(),
 	)
 	// Detach the child process so it outlives the CLI.
 	setDetachAttrs(cmd)

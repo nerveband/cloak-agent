@@ -1,6 +1,64 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-11)
+
+- Require the installed CloakBrowser Pro Chromium and reject stock Chrome.
+  Use the vendor's 158.0.8127.36.1 release as the supported baseline.
+- Enforce proxy-safe WebRTC settings, disable page peer connections on proxied
+  sessions, and remove HeadlessChrome markers from headless UA overrides.
+- Run isolated windows and bundled DevTools in separate contexts within one
+  CloakBrowser process. Restore HTML replacement and WebM recording on the
+  licensed runtime.
+
+- Add namespace isolation, domain allowlists, action policies and confirmations,
+  and browser output boundaries and limits. Recover safety settings after a
+  daemon restart.
+- Replay saved flows through direct HTTP, browser fetch, and recorded UI actions.
+  Verify recorded JSON response shapes and report replay attempts.
+- Serve the bundled Chrome DevTools frontend on loopback for the active page,
+  including headless sessions.
+
+- Add local Chromium version pins, dedicated profile directories, color
+  scheme, license file support, and controls for default fingerprint args.
+  Keep the browser sandbox and minimum version check on every launch.
+- Support HTTP(S) and SOCKS proxies with optional authentication and bypass
+  rules. Keep proxy credentials out of Chromium command-line arguments.
+- Add snapshot and image comparisons, annotation, tab lifecycle and isolated
+  windows, encrypted session restore, response bodies, and WCAG diagnostics.
+- Resolve snapshot refs in bounded batches, limit extraction with `--depth`,
+  and return the actionable tree alone with `snapshot --text`.
+- Accept Chromium argument lists, explicit profile paths, and startup scripts
+  on navigation. Restore print media after a new tab's first navigation.
+
+- Add managed browser state files with list, count summaries, rename and
+  cleanup. Named state files use the same cookie and storage replay as explicit
+  paths.
+- Add HAR recording with selectable response bodies and private output files.
+- Add frame-aware semantic and positional locators, touch taps, select by label
+  or value, and multiple option selection. Support explicit tab listing and
+  closing tabs by numeric index.
+- Add link destinations to interactive snapshots with `--urls` and preserve
+  literal option-looking text after `--`.
+
+- Capture all matching snapshot scopes and keep each element's ref stable.
+  Scope cookie reads by URL and preserve cookie attributes on writes.
+- Save a download by clicking a ref or wait for a download already in progress.
+
+- Restore cookies, localStorage, and IndexedDB with `state load`. Save state
+  files atomically with owner-only permissions on Unix.
+
+- Review agent-browser releases through v0.45.0. Enter nested iframes by selector
+  or snapshot ref and run `eval` in the selected frame. Preserve keys like
+  `__proto__` and the empty string in storage reads. Expose mouse buttons and
+  held modifiers for `click` and `dblclick`.
+
+- Raise the Chromium floor to 159.0.8154.58 for the December 8 Chrome Stable
+  security update, including CVE-2026-147933, in the former stock Chrome runtime.
+- Upgrade CloakBrowser to 0.8.0, Playwright Core to 1.65.2, ws to 8.23.2,
+  tar to 8.1.7, Vitest to 5.1.2, and Node 22 types to 22.20.8. Translate
+  viewport options to browser window dimensions for CloakBrowser 0.8.0.
+- Upgrade the Go baseline to 1.27.5, refresh Go modules, and update setup-go
+  to 7.1.0 and setup-node to 7.2.0 in CI.
 
 - Security (CVE-2026-118306, -118331, -118344, -118348): launch the installed
   Google Chrome, or `--executable-path`, with the Chromium sandbox on, and

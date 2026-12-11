@@ -1,29 +1,53 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { assertPatchedChromium, fingerprintSeedArg, parseChromiumVersion } from '../src/browser-runtime.js';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { assertCloakBrowser, fingerprintSeedArg, parseChromiumVersion, resolveCloakBrowser } from '../src/browser-runtime.js';
 
-describe('Chromium version floor', () => {
-  it('rejects builds older than 156.0.8078.73', () => {
-    for (const version of ['145.0.7632.109', '155.0.8059.39', '156.0.8078.47', '156.0.8078.72']) {
-      expect(() => assertPatchedChromium('/bin/chrome', version), version).toThrow(/CVE-2026-118306/);
-    }
+describe('CloakBrowser runtime selection', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('does not fall back to stock Chrome when the vendor cache is empty', () => {
+    const cache = mkdtempSync(join(tmpdir(), 'cloak-runtime-empty-'));
+    try {
+      vi.stubEnv('CLOAKBROWSER_CACHE_DIR', cache);
+      vi.stubEnv('CLOAK_AGENT_EXECUTABLE_PATH', undefined);
+      vi.stubEnv('CLOAKBROWSER_BINARY_PATH', undefined);
+      vi.stubEnv('CLOAKBROWSER_VERSION', undefined);
+      vi.stubEnv('CLOAKBROWSER_RELEASE_CHANNEL', undefined);
+      expect(() => resolveCloakBrowser()).toThrow(/CloakBrowser stable is not installed/);
+      expect(() => resolveCloakBrowser(join(cache, 'missing'))).toThrow(/missing or not executable/);
+    } finally { rmSync(cache, { recursive: true, force: true }); }
   });
 
-  it('accepts the fixed build and newer, comparing numerically', () => {
-    for (const version of ['156.0.8078.73', '156.0.8078.80', '156.0.8100.0', '157.0.1.0', '1000.0.0.0']) {
-      expect(assertPatchedChromium('/bin/chrome', version)).toBe(version);
-    }
+  it.skipIf(process.platform === 'win32')('rejects a Google Chrome executable even when the vendor cache points at it', () => {
+    const cache = mkdtempSync(join(tmpdir(), 'cloak-runtime-cache-'));
+    const build = '158.0.8127.36.1';
+    try {
+      vi.stubEnv('CLOAKBROWSER_CACHE_DIR', cache);
+      vi.stubEnv('CLOAK_AGENT_EXECUTABLE_PATH', undefined);
+      vi.stubEnv('CLOAKBROWSER_BINARY_PATH', undefined);
+      vi.stubEnv('CLOAKBROWSER_VERSION', undefined);
+      vi.stubEnv('CLOAKBROWSER_RELEASE_CHANNEL', undefined);
+      const binary = process.platform === 'darwin' ? 'Chromium.app/Contents/MacOS/Chromium' : 'chrome';
+      const executable = join(cache, `chromium-${build}-pro`, binary);
+      mkdirSync(dirname(executable), { recursive: true });
+      writeFileSync(join(cache, `latest_pro_version_${process.platform}-${process.arch}`), build);
+      writeFileSync(executable, '#!/bin/sh\nprintf "Google Chrome 159.0.8154.59\\n"\n', { mode: 0o700 });
+      expect(() => resolveCloakBrowser()).toThrow(/Expected a CloakBrowser executable/);
+      expect(() => resolveCloakBrowser(executable)).toThrow(/Expected a CloakBrowser executable/);
+      writeFileSync(executable, '#!/bin/sh\nprintf "Chromium 158.0.8127.36\\n"\n', { mode: 0o700 });
+      expect(resolveCloakBrowser()).toMatchObject({ engine: 'cloakbrowser', version: build, eligible: true });
+    } finally { rmSync(cache, { recursive: true, force: true }); }
   });
 
-  it('refuses a binary whose version cannot be read', () => {
-    expect(() => assertPatchedChromium('/bin/chrome', null)).toThrow(/unverified/);
-  });
-
-  it('reads Chrome and CloakBrowser --version output', () => {
-    expect(parseChromiumVersion('Google Chrome 156.0.8078.74 \n')).toBe('156.0.8078.74');
-    expect(parseChromiumVersion('Chromium 156.0.8078.47.1')).toBe('156.0.8078.47');
+  it('accepts the vendor stable release, with the fifth version component', () => {
+    expect(assertCloakBrowser('/bin/chrome', 'Chromium 158.0.8127.36.1')).toBe('158.0.8127.36.1');
+    expect(assertCloakBrowser('/bin/chrome', 'Chromium 158.0.8127.36', '158.0.8127.36.1')).toBe('158.0.8127.36.1');
+    expect(() => assertCloakBrowser('/bin/chrome', 'Chromium 158.0.8127.36')).toThrow(/Expected a CloakBrowser/);
+    expect(() => assertCloakBrowser('/bin/chrome', 'CloakBrowser 156.0.8078.47.8')).toThrow(/older than the supported vendor release/);
+    expect(() => assertCloakBrowser('/bin/chrome', 'Google Chrome 159.0.8154.59')).toThrow(/Stock Google Chrome/);
+    expect(parseChromiumVersion('Chromium 158.0.8127.36.1')).toBe('158.0.8127.36.1');
   });
 });
 
