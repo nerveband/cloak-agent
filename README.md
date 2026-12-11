@@ -95,6 +95,9 @@ depends on the installed vendor build.
 CloakBrowser 0.8.0 sizes the browser window instead of emulating a viewport.
 The CLI's `--viewport WxH` flag now sets the window size. An explicit
 `--arg --window-size=W,H` takes precedence.
+CloakBrowser fingerprints can override the pixel ratio reported to pages.
+For viewport QA that requires an exact `devicePixelRatio`, launch with
+`--arg --fingerprint=off` in a dedicated test session.
 
 Use `cloak-agent stealth binary` to report the selected engine, installed build,
 and supported version floor. `--browser-version` pins an installed vendor build.

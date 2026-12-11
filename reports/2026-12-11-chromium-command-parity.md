@@ -121,6 +121,9 @@ Isolated windows and the bundled DevTools reader now use separate browser
 contexts within one CloakBrowser process. This works with a single-session
 license and keeps window cookies separate. The DevTools loopback fixture
 verified frontend loading, page and worker inspection, and shutdown.
+The explicit viewport scale test uses CloakBrowser's fingerprint pass-through
+mode. With fingerprinting enabled, the chosen identity can control the pixel
+ratio reported to the page even after a device scale override.
 
 The full build, Go suite, and daemon suite passed for source commit
 `11b51c9`. The daemon suite passed 155 tests across 20 files, with four

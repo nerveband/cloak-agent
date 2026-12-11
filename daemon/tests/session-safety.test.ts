@@ -279,11 +279,14 @@ describe('session page safety', () => {
   });
 
   it('replays viewport, media, permissions, and headers after relaunch', async () => {
+    // CloakBrowser's fingerprint can supply its own page-visible pixel ratio.
+    const passthrough = { args: ['--fingerprint=off'] };
+    await browser.launch(passthrough);
     await browser.setViewport({ width: 512, height: 460, deviceScaleFactor: 2 });
     await browser.setMediaEmulation({ colorScheme: 'dark', reducedMotion: 'reduce' });
     await browser.setExtraHTTPHeaders({ 'X-Session-Test': 'present' });
     await browser.grantPermissions(['geolocation'], 'https://review.invalid');
-    await browser.launch();
+    await browser.launch(passthrough);
     await browser.getContext().route('https://review.invalid/**', route => {
       expect(route.request().headers()['x-session-test']).toBe('present');
       return route.fulfill({ contentType: 'text/html', body: '<input id="text">' });
