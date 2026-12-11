@@ -6,6 +6,7 @@ type LaunchCommand = Extract<Command, { action: 'launch' }>;
 export function buildLaunchOptions(command: LaunchCommand): BrowserLaunchOptions {
   const options: BrowserLaunchOptions = {};
 
+  if (command.enable) options.enable = command.enable;
   if (command.headless !== undefined) options.headless = command.headless;
   if (command.webmcp !== undefined) options.webmcp = command.webmcp;
   if (command.geoip !== undefined) options.geoip = command.geoip;

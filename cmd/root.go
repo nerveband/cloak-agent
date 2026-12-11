@@ -161,6 +161,11 @@ func Execute(args []string) error {
 		defer restoreHeadedEnv()
 	}
 
+	if action, _ := command["action"].(string); flags.JSONOutput &&
+		(action == "react_tree" || action == "react_suspense" || action == "react_renders_stop") {
+		command["json"] = true
+	}
+
 	// Marshal to JSON
 	jsonBytes, err := json.Marshal(command)
 	if err != nil {
@@ -172,7 +177,7 @@ func Execute(args []string) error {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" {
+	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" || action == "responsebody" {
 		if flags.Timeout > 0 {
 			command["timeout"] = flags.Timeout
 		}
@@ -699,6 +704,14 @@ Inspection:
   screenshot --if-changed       Skip unchanged PNG captures
     [--threshold 0..1]          Allow a fraction of changed pixels
   is visible|enabled|checked     Check element state
+
+Debugging:
+  open [url] --enable react-devtools
+  react tree|inspect|renders|suspense
+  a11y [url] [--tags csv] [--selector css]
+  vitals [url]                   Measure Core Web Vitals
+  network route <pattern>        Mock or block requests
+  network responsebody <pattern> Wait for a matching response and read its body
 
 Daemon / sessions:
   daemon start|stop|restart      Manage persistent daemon for a session

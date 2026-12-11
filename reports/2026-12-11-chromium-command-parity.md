@@ -14,7 +14,7 @@ This pass adds frame-aware semantic and positional locators, text extraction, to
 | Snapshots and images | Cursor hints, numbered annotations, and snapshot, URL, and image diffs passed on both binaries against the same loopback fixture. |
 | Tabs and browser settings | Background modes, isolated windows, clipboard, permissions, and settings across relaunch implemented and verified. The upstream headless clipboard difference is recorded below. |
 | Sessions and storage | Automatic restore, portable sessionStorage, encrypted state, cookie import, and named login passed the loopback comparison. |
-| Network and debugging | Route CORS options, response bodies, React, vitals, and accessibility commands |
+| Network and debugging | CORS route fulfillment, response bodies, React diagnostics, vitals, and accessibility audits implemented and checked. |
 | Command contract | Compare the remaining flags, output fields, error behavior, and protocol aliases |
 
 The official agent-browser binary and the cloak-agent checkout both passed a loopback fixture for positional and placeholder locators, multi-select by label, and HAR text capture. The cloak-agent fixture also saved, listed, summarized, and renamed named state, then replayed its cookie after restarting Chrome and the daemon.
@@ -26,6 +26,8 @@ The capture tests also verified actionable cursor refs, temporary overlay cleanu
 Both CLIs passed the loopback freeze and thaw workflow, isolated cookie storage in a new window, and carried viewport scale, color scheme, and reduced motion across an explicit relaunch. Cloak-agent uses a separate sandboxed Chromium process for an isolated window so persistent profiles can open one without sharing storage. Cloak-agent also transferred fixture text through headless copy and paste. Upstream reported success for both clipboard commands but left the fixture input empty in that comparison.
 
 Both binaries passed encrypted state replay and named login against the same fixture. Cloak-agent uses the upstream encrypted state format and accepts named credential passwords through standard input. The daemon tests cover portable sessionStorage, encrypted state, cookie import, and the same-origin restriction on automated login.
+
+Both CLIs passed the same loopback fixture for CORS preflight and response fulfillment, React tree/inspect/render/Suspense, Web Vitals, and WCAG audits. The daemon tests separately checked body retrieval, request clearing, and an isolated cross-origin iframe audit. Cloak-agent uses axe-core 4.14.1. The reference embeds 4.12.1, so individual rules may differ.
 
 ## Reusable Lessons
 

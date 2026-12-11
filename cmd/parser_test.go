@@ -1058,3 +1058,39 @@ func TestRestoreAndAuthParser(t *testing.T) {
 	}
 	assertEq(t, cookies, "action", "cookies_import")
 }
+
+func TestNetworkAndDebuggingArguments(t *testing.T) {
+	tests := []struct {
+		args []string
+		want map[string]interface{}
+	}{
+		{[]string{"network", "route", "**/api/*", "--body", "{}", "--allow-origin", "https://app.invalid", "--resource-type", "xhr,fetch"},
+			map[string]interface{}{"action": "route", "handler": "fulfill", "allowOrigin": "https://app.invalid"}},
+		{[]string{"network", "requests", "--clear"}, map[string]interface{}{"action": "requests", "clear": true}},
+		{[]string{"network", "response-body", "/api"}, map[string]interface{}{"action": "responsebody", "url": "/api"}},
+		{[]string{"open", "--enable", "react-devtools", "https://app.invalid"}, map[string]interface{}{"action": "navigate", "url": "https://app.invalid"}},
+		{[]string{"react", "inspect", "2"}, map[string]interface{}{"action": "react_inspect", "fiberId": int64(2)}},
+		{[]string{"react", "suspense", "--only-dynamic"}, map[string]interface{}{"action": "react_suspense", "onlyDynamic": true}},
+		{[]string{"web-vitals", "https://app.invalid"}, map[string]interface{}{"action": "vitals", "url": "https://app.invalid"}},
+		{[]string{"a11y", "--tags", "wcag2a", "-s", "main"}, map[string]interface{}{"action": "a11y", "tags": "wcag2a", "selector": "main"}},
+	}
+	for _, test := range tests {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			got, err := ParseArgs(test.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, value := range test.want {
+				assertEq(t, got, key, value)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"network", "route", "**/api/*", "--allow-origin", "https://app.invalid"},
+		{"open", "--enable"}, {"react", "inspect", "-1"}, {"a11y", "--selector"},
+	} {
+		if _, err := ParseArgs(args); err == nil {
+			t.Errorf("expected validation error for %q", args)
+		}
+	}
+}

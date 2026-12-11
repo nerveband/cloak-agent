@@ -168,6 +168,18 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 // ParseArgs maps human-friendly CLI commands into JSON command objects (as a
 // map). Returns an error for unknown or malformed commands.
 func ParseArgs(args []string) (map[string]interface{}, error) {
+	if len(args) >= 3 && args[0] == "--enable" {
+		command, err := ParseArgs(args[2:])
+		if err != nil {
+			return nil, err
+		}
+		switch command["action"] {
+		case "launch", "navigate":
+			return command, addEnabledFeatures(command, args[1])
+		default:
+			return nil, fmt.Errorf("--enable requires open or launch")
+		}
+	}
 	if len(args) == 0 {
 		return nil, fmt.Errorf("no command provided")
 	}
@@ -183,14 +195,26 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 
 	// ── navigation ──────────────────────────────────────────────────────
 	case "open", "goto", "navigate":
-		if len(rest) == 0 {
-			return map[string]interface{}{"action": "launch"}, nil
-		}
-		m := map[string]interface{}{"action": "navigate", "url": rest[0]}
-		for i := 1; i < len(rest); i++ {
-			if rest[i] == "--wait" && i+1 < len(rest) {
-				m["waitUntil"] = rest[i+1]
+		m := map[string]interface{}{"action": "launch"}
+		for i := 0; i < len(rest); i++ {
+			switch arg := rest[i]; arg {
+			case "--wait", "--wait-until", "--enable":
+				if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+					return nil, fmt.Errorf("%s requires a value", arg)
+				}
 				i++
+				if arg == "--enable" {
+					if err := addEnabledFeatures(m, rest[i]); err != nil {
+						return nil, err
+					}
+				} else {
+					m["waitUntil"] = rest[i]
+				}
+			default:
+				if strings.HasPrefix(arg, "-") || m["url"] != nil {
+					return nil, fmt.Errorf("unexpected navigation argument: %s", arg)
+				}
+				m["action"], m["url"] = "navigate", arg
 			}
 		}
 		return m, nil
@@ -947,6 +971,13 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		}
 		return m, nil
 
+	case "react":
+		return parseReactCommand(rest)
+	case "web-vitals", "vitals":
+		return parseAuditCommand("vitals", rest)
+	case "a11y":
+		return parseAuditCommand("a11y", rest)
+
 	// ── network ─────────────────────────────────────────────────────────
 	case "network":
 		if len(rest) < 1 {
@@ -956,32 +987,12 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		case "har":
 			return parseHARCommand(rest[1:])
 		case "route":
-			if len(rest) < 2 {
-				return nil, fmt.Errorf("network route requires a URL pattern")
+			return parseNetworkRoute(rest[1:])
+		case "responsebody", "response-body":
+			if len(rest) != 2 {
+				return nil, fmt.Errorf("network responsebody requires a URL pattern")
 			}
-			m := map[string]interface{}{"action": "route", "url": rest[1], "handler": "continue"}
-			for i := 2; i < len(rest); i++ {
-				switch rest[i] {
-				case "--abort":
-					m["handler"] = "abort"
-				case "--continue":
-					m["handler"] = "continue"
-				case "--body":
-					if i+1 < len(rest) {
-						m["handler"] = "fulfill"
-						m["body"] = rest[i+1]
-						i++
-					}
-				case "--status":
-					if i+1 < len(rest) {
-						if status, err := strconv.Atoi(rest[i+1]); err == nil {
-							m["status"] = status
-						}
-						i++
-					}
-				}
-			}
-			return m, nil
+			return map[string]interface{}{"action": "responsebody", "url": rest[1]}, nil
 		case "unroute":
 			m := map[string]interface{}{"action": "unroute"}
 			if len(rest) > 1 {
@@ -991,6 +1002,10 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		case "requests":
 			m := map[string]interface{}{"action": "requests"}
 			for i := 1; i < len(rest); i++ {
+				if rest[i] == "--clear" {
+					m["clear"] = true
+					continue
+				}
 				if i+1 < len(rest) {
 					switch rest[i] {
 					case "--filter":

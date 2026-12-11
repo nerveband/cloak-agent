@@ -12,6 +12,14 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 
 	for i := 0; i < len(rest); i++ {
 		switch rest[i] {
+		case "--enable":
+			if i+1 == len(rest) {
+				return nil, fmt.Errorf("--enable requires a feature")
+			}
+			i++
+			if err := addEnabledFeatures(m, rest[i]); err != nil {
+				return nil, err
+			}
 		case "--headed":
 			m["headless"] = false
 		case "--profile":

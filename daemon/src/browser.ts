@@ -1,11 +1,12 @@
 // BrowserManager — lifecycle, snapshots, tabs, and state for CloakBrowser + Playwright.
 
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request } from 'playwright-core';
 import { launchContext, launchPersistentContext } from 'cloakbrowser';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
 import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
+import { installReactDevTools } from './browser-diagnostics.js';
 import { loadBrowserState } from './browser-state.js';
 import { toAIFriendlyError } from './errors.js';
 import type { StealthOptions } from './stealth.js';
@@ -20,6 +21,7 @@ import {
 
 export interface BrowserLaunchOptions extends StealthOptions {
   headless?: boolean;
+  enable?: string[];
   webmcp?: boolean;
   profile?: string;
   viewport?: { width: number; height: number };
@@ -111,7 +113,7 @@ export class BrowserManager {
   private pageErrors: string[] = [];
   private trackedRequests: TrackedRequest[] = [];
   private nextRequestId = 1;
-  private routes: Map<string, true> = new Map();
+  private readonly requestEntries = new WeakMap<Request, TrackedRequest>();
   private isPersistentContext: boolean = false;
   private dialogHandler: ((dialog: any) => void) | null = null;
   private lastLaunchOptions: BrowserLaunchOptions | null = null;
@@ -258,6 +260,7 @@ export class BrowserManager {
       }
 
       for (const context of this.contexts) {
+        if (options.enable?.length) await installReactDevTools(context);
         context.on('page', (page) => this.registerPage(page));
         await this.applyContextPermissions(context);
       }
@@ -272,6 +275,11 @@ export class BrowserManager {
       await preparedCATrust?.cleanup();
       throw error;
     }
+  }
+
+  async enableReactDiagnostics() {
+    await Promise.all(this.contexts.map(context => installReactDevTools(context)));
+    if (this.lastLaunchOptions) this.lastLaunchOptions.enable = ['react-devtools'];
   }
 
   // ── Page listeners ──────────────────────────────────────────────────────
@@ -295,17 +303,14 @@ export class BrowserManager {
         postData: request.postData(),
       };
       this.trackedRequests.push(entry);
+      this.requestEntries.set(request, entry);
     });
 
     page.on('response', (response) => {
-      const url = response.url();
-      // Update the most recent matching request with status
-      for (let i = this.trackedRequests.length - 1; i >= 0; i--) {
-        if (this.trackedRequests[i].url === url && this.trackedRequests[i].status === undefined) {
-          this.trackedRequests[i].status = response.status();
-          this.trackedRequests[i].responseHeaders = response.headers();
-          break;
-        }
+      const entry = this.requestEntries.get(response.request());
+      if (entry) {
+        entry.status = response.status();
+        entry.responseHeaders = response.headers();
       }
     });
 
@@ -543,6 +548,7 @@ export class BrowserManager {
     const context = await launchContext({ ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
       await this.applyContextPermissions(context);
+      if (this.lastLaunchOptions?.enable?.length) await installReactDevTools(context);
       const page = await context.newPage();
       this.contexts.push(context);
       context.once('close', () => {
@@ -756,22 +762,6 @@ export class BrowserManager {
     return result.profile;
   }
 
-  addRoute(url: string): void {
-    this.routes.set(url, true);
-  }
-
-  removeRoute(url: string): void {
-    this.routes.delete(url);
-  }
-
-  getRoutes(): string[] {
-    return [...this.routes.keys()];
-  }
-
-  clearRoutes(): void {
-    this.routes = new Map();
-  }
-
   // ── Recording ───────────────────────────────────────────────────────────
 
   async startRecording(path: string, fps?: number): Promise<RecordingStatus> {
@@ -974,7 +964,6 @@ export class BrowserManager {
     this.pageErrors = [];
     this.trackedRequests = [];
     this.nextRequestId = 1;
-    this.routes = new Map();
     this.isPersistentContext = false;
     this.dialogHandler = null;
     this.pendingDialog = null;

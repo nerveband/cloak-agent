@@ -25,6 +25,9 @@ import { configureRestore, saveAutomaticRestore } from './automatic-restore.js';
 import { saveBrowserState, loadBrowserState } from './browser-state.js';
 import { readCookieImport } from './cookie-import.js';
 import { saveAuthProfile, showAuthProfile, listAuthProfiles, deleteAuthProfile, loginWithProfile } from './auth-profiles.js';
+import { registerRoute, unregisterRoutes } from './network-routing.js';
+import { inspectReactTree, inspectReactFiber, startReactRenders, stopReactRenders, inspectSuspense, measureVitals } from './browser-diagnostics.js';
+import { auditAccessibility } from './accessibility-audit.js';
 import { startHAR, stopHAR } from './har.js';
 import {
   executeSemanticLocatorSubaction,
@@ -153,6 +156,7 @@ export async function executeCommand(
           return dryRun(id, `Navigate to ${command.url}`);
         }
         const page = browser.getPage();
+        if (command.enable?.length) await browser.enableReactDiagnostics();
         const opts: Record<string, unknown> = {};
         if (command.waitUntil) opts.waitUntil = command.waitUntil;
         await page.goto(command.url, opts);
@@ -1059,61 +1063,61 @@ export async function executeCommand(
       // =====================================================================
 
       case 'route': {
-        if (command.dryRun) {
-          return dryRun(id, `Route "${command.url}" -> ${command.handler ?? 'continue'}`);
-        }
-        const ctx = browser.getContext();
-        const handler = command.handler ?? 'continue';
-
-        await ctx.route(command.url, async (routeObj) => {
-          try {
-            switch (handler) {
-              case 'abort':
-                await routeObj.abort();
-                break;
-              case 'continue':
-                await routeObj.continue();
-                break;
-              case 'fulfill': {
-                const fulfillOpts: Record<string, unknown> = {};
-                if (command.status !== undefined) fulfillOpts.status = command.status;
-                if (command.body !== undefined) fulfillOpts.body = command.body;
-                await routeObj.fulfill(fulfillOpts);
-                break;
-              }
-            }
-          } catch {
-            // Route may have been cancelled
-          }
-        });
-        browser.addRoute(command.url);
+        if (command.dryRun) return dryRun(id, `Route "${command.url}"`);
+        const handler = await registerRoute(browser.getContext(), command);
         return successResponse(id, { routed: command.url, handler });
       }
 
       case 'unroute': {
-        if (command.dryRun) {
-          return dryRun(
-            id,
-            command.url ? `Remove route for "${command.url}"` : 'Remove all registered routes',
-          );
-        }
-        const ctx = browser.getContext();
-        if (command.url) {
-          await ctx.unroute(command.url);
-          browser.removeRoute(command.url);
-          return successResponse(id, { unrouted: command.url });
-        }
+        if (command.dryRun) return dryRun(id, command.url ? `Remove route for "${command.url}"` : 'Remove all registered routes');
+        const count = await unregisterRoutes(browser.getContext(), command.url);
+        return successResponse(id, command.url ? { unrouted: command.url } : { unrouted: 'all', count });
+      }
 
-        const routes = browser.getRoutes();
-        for (const routeUrl of routes) {
-          await ctx.unroute(routeUrl);
-        }
-        browser.clearRoutes();
-        return successResponse(id, { unrouted: 'all', count: routes.length });
+      case 'responsebody': {
+        if (command.dryRun) return dryRun(id, `Wait for a response matching "${command.url}"`);
+        const response = await browser.getPage().waitForResponse(candidate => candidate.url().includes(command.url),
+          { timeout: command.timeout ?? 15_000 });
+        return successResponse(id, { body: await response.text(), status: response.status(), headers: await response.allHeaders() });
+      }
+
+      case 'react_tree':
+        if (command.dryRun) return dryRun(id, 'Inspect the React component tree');
+        return successResponse(id, await inspectReactTree(browser.getPage(), command.json));
+
+      case 'react_inspect':
+        if (command.dryRun) return dryRun(id, `Inspect React component ${command.fiberId}`);
+        return successResponse(id, await inspectReactFiber(browser.getPage(), command.fiberId));
+
+      case 'react_renders_start':
+        if (command.dryRun) return dryRun(id, 'Start recording React renders');
+        return successResponse(id, await startReactRenders(browser.getPage()));
+
+      case 'react_renders_stop':
+        if (command.dryRun) return dryRun(id, 'Stop recording React renders');
+        return successResponse(id, await stopReactRenders(browser.getPage(), command.json));
+
+      case 'react_suspense':
+        if (command.dryRun) return dryRun(id, 'Inspect React Suspense boundaries');
+        return successResponse(id, await inspectSuspense(browser.getPage(), command.onlyDynamic, command.json));
+
+      case 'vitals':
+        if (command.dryRun) return dryRun(id, 'Measure Core Web Vitals');
+        return successResponse(id, await measureVitals(browser.getPage(), command.url));
+
+      case 'a11y': {
+        if (command.dryRun) return dryRun(id, 'Run an accessibility audit');
+        const page = browser.getPage();
+        if (command.url) await page.goto(command.url);
+        return successResponse(id, await auditAccessibility(page, command.tags, command.selector));
       }
 
       case 'requests': {
         if (command.dryRun) return dryRun(id, 'Get tracked network requests');
+        if (command.clear) {
+          browser.getTrackedRequests(undefined, true);
+          return successResponse(id, { cleared: true, requests: [], count: 0 });
+        }
         let reqs = browser.getTrackedRequests(command.filter);
         if (command.resourceTypes?.length) reqs = reqs.filter((request) => command.resourceTypes!.includes(request.resourceType));
         if (command.method) reqs = reqs.filter((request) => request.method.toUpperCase() === command.method!.toUpperCase());

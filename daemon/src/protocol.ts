@@ -14,6 +14,7 @@ const base = {
 // ---------------------------------------------------------------------------
 // Reusable option enums / shapes
 // ---------------------------------------------------------------------------
+const enabledFeatures = z.array(z.enum(['react-devtools', 'react'])).optional();
 const waitUntilEnum = z.enum(['load', 'domcontentloaded', 'networkidle']).optional();
 const modifiers = z.array(z.enum(['Alt', 'Control', 'Meta', 'Shift'])).optional();
 const buttonEnum = z.enum(['left', 'right', 'middle']).optional();
@@ -53,6 +54,7 @@ const launch = z.object({
   ...base,
   action: z.literal('launch'),
   headless: z.boolean().optional(),
+  enable: enabledFeatures,
   url: z.string().optional(),
   // CloakBrowser stealth options
   geoip: z.boolean().optional(),
@@ -83,6 +85,7 @@ const launch = z.object({
 const navigate = z.object({
   ...base,
   action: z.literal('navigate'),
+  enable: enabledFeatures,
   url: z.string(),
   waitUntil: waitUntilEnum,
 });
@@ -252,9 +255,16 @@ const dialog = z.object({ ...base, action: z.literal('dialog'), accept: z.boolea
 const dialog_status = z.object({ ...base, action: z.literal('dialog_status') });
 
 // --- Network ---
-const route = z.object({ ...base, action: z.literal('route'), url: z.string(), handler: z.enum(['abort', 'continue', 'fulfill']).optional(), body: z.string().optional(), status: z.number().optional() });
+const routeResponse = z.object({ status: z.int().min(100).max(599).optional(), body: z.string().optional(),
+  contentType: z.string().optional(), headers: z.record(z.string(), z.string()).optional(), allowOrigin: z.string().optional() });
+const routeTypes = z.union([z.string(), z.array(z.string())]).optional();
+const route = z.object({ ...base, ...routeResponse.shape, action: z.literal('route'), url: z.string().min(1),
+  handler: z.enum(['abort', 'continue', 'fulfill']).optional(), abort: z.boolean().optional(),
+  response: routeResponse.optional(), resourceTypes: routeTypes, resourceType: routeTypes });
+const responsebody = z.object({ ...base, action: z.literal('responsebody'), url: z.string().min(1),
+  timeout: z.number().positive().optional() });
 const unroute = z.object({ ...base, action: z.literal('unroute'), url: z.string().optional() });
-const requests = z.object({ ...base, action: z.literal('requests'), filter: z.string().optional(), resourceTypes: z.array(z.string()).optional(), method: z.string().optional(), status: z.string().optional(), limit: z.number().optional() });
+const requests = z.object({ ...base, action: z.literal('requests'), clear: z.boolean().optional(), filter: z.string().optional(), resourceTypes: z.array(z.string()).optional(), method: z.string().optional(), status: z.string().optional(), limit: z.number().optional() });
 const request_detail = z.object({ ...base, action: z.literal('request_detail'), requestId: z.string() });
 
 // --- Settings ---
@@ -297,6 +307,14 @@ const credentials_delete = z.object({ ...base, action: z.literal('credentials_de
 // --- Debug ---
 const console_ = z.object({ ...base, action: z.literal('console'), limit: z.number().optional(), level: z.string().optional(), clear: z.boolean().optional() });
 const errors = z.object({ ...base, action: z.literal('errors'), limit: z.number().optional(), clear: z.boolean().optional() });
+const react_tree = z.object({ ...base, action: z.literal('react_tree'), json: z.boolean().optional() });
+const react_inspect = z.object({ ...base, action: z.literal('react_inspect'), fiberId: z.int().positive() });
+const react_renders_start = z.object({ ...base, action: z.literal('react_renders_start') });
+const react_renders_stop = z.object({ ...base, action: z.literal('react_renders_stop'), json: z.boolean().optional() });
+const react_suspense = z.object({ ...base, action: z.literal('react_suspense'), json: z.boolean().optional(), onlyDynamic: z.boolean().optional() });
+const vitals = z.object({ ...base, action: z.literal('vitals'), url: z.string().optional(), json: z.boolean().optional() });
+const a11y = z.object({ ...base, action: z.literal('a11y'), url: z.string().optional(), json: z.boolean().optional(),
+  tags: z.string().optional(), selector: z.string().optional() });
 const highlight = z.object({ ...base, action: z.literal('highlight'), selector: z.string(), color: z.string().optional(), duration: z.number().optional() });
 
 // --- Trace / Recording ---
@@ -365,14 +383,14 @@ const allSchemas = [
   // Dialog
   dialog, dialog_status,
   // Network
-  route, unroute, requests, request_detail, har_start, har_stop,
+  route, unroute, requests, request_detail, responsebody, har_start, har_stop,
   // Settings
   viewport, device, geolocation, headers, credentials, offline, emulatemedia, permissions,
   // State
   state_save, state_load, state_list, state_show, state_rename, state_clear, state_clean,
   auth_save, auth_login, auth_list, auth_show, auth_delete, credentials_set, credentials_get, credentials_list, credentials_delete,
   // Debug
-  console_, errors, highlight,
+  console_, errors, highlight, react_tree, react_inspect, react_renders_start, react_renders_stop, react_suspense, vitals, a11y,
   // Trace / Recording
   trace_start, trace_stop, recording_start, recording_restart, recording_stop, profiler_start, profiler_stop,
   // Semantic locators
