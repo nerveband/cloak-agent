@@ -287,6 +287,9 @@ func applyGlobalCommandFlags(command map[string]interface{}, flags GlobalFlags) 
 		command["dryRun"] = true
 	}
 	action, _ := command["action"].(string)
+	if flags.Relaunch {
+		command["relaunch"] = true
+	}
 	if flags.Annotate && action == "screenshot" {
 		command["annotate"] = true
 	}

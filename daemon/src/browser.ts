@@ -5,6 +5,7 @@ import { launchContext, launchPersistentContext } from 'cloakbrowser';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
 import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
+import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
 import { toAIFriendlyError } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
@@ -62,7 +63,11 @@ export interface StreamTouchInput {
 export interface MediaEmulationState {
   media?: 'screen' | 'print' | null;
   colorScheme?: 'light' | 'dark' | 'no-preference' | null;
+  reducedMotion?: 'reduce' | 'no-preference' | null;
 }
+
+type ViewportSettings = { width: number; height: number; deviceScaleFactor?: number; mobile?: boolean; hasTouch?: boolean; userAgent?: string };
+type ContextSettings = Pick<BrowserContextOptions, 'geolocation' | 'extraHTTPHeaders' | 'httpCredentials' | 'offline'>;
 
 export interface RuntimeStatus {
   launched: boolean;
@@ -120,6 +125,12 @@ export class BrowserManager {
   private recording = new RecordingManager();
   private pageSetup = new WeakMap<Page, Promise<void>>();
   private mediaEmulation: MediaEmulationState | null = null;
+  private viewportSettings?: ViewportSettings;
+  private contextSettings: ContextSettings = {};
+  private readonly permissions = new Map<string, Set<string>>();
+  private readonly tabLifecycle = new TabLifecycle();
+  private readonly pageEmulation = new WeakMap<Page, CDPSession>();
+  private isolatedWindowOptions: Parameters<typeof launchContext>[0] | undefined;
   private streamUrl: string | null = null;
 
   // ── Query state ─────────────────────────────────────────────────────────
@@ -189,6 +200,7 @@ export class BrowserManager {
       }
       const contextOptions: BrowserContextOptions = {
         ...rawContextOptions,
+        ...this.contextSettings,
         ...(options.storageState ? { storageState: options.storageState } : {}),
         ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
       };
@@ -204,7 +216,7 @@ export class BrowserManager {
       // and the seed above supply the fingerprint flags instead. CLOAKBROWSER_BINARY_PATH
       // stops CloakBrowser from downloading its own (unpatched) Chromium.
       process.env.CLOAKBROWSER_BINARY_PATH = executablePath;
-      const baseOptions: Record<string, unknown> = {
+      const baseOptions: NonNullable<Parameters<typeof launchContext>[0]> = {
         headless: options.headless ?? true,
         args,
         stealthArgs: false,
@@ -218,7 +230,15 @@ export class BrowserManager {
         humanPreset: options.humanPreset,
         humanConfig: options.humanConfig,
         contextOptions,
-        launchOptions: { executablePath, chromiumSandbox: true, ...(launchEnv ? { env: launchEnv } : {}) },
+        launchOptions: {
+          executablePath, chromiumSandbox: true,
+          ignoreDefaultArgs: [
+            // Keep CloakBrowser 0.8's ignored defaults and let Chromium throttle background tabs.
+            '--enable-automation', '--enable-unsafe-swiftshader', '--disable-background-timer-throttling',
+            '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+          ],
+          ...(launchEnv ? { env: launchEnv } : {}),
+        },
       };
 
       if (userDataDir) {
@@ -239,10 +259,15 @@ export class BrowserManager {
 
       for (const context of this.contexts) {
         context.on('page', (page) => this.registerPage(page));
+        await this.applyContextPermissions(context);
       }
+      await this.waitForPageSetup();
+      const { storageState: _state, ...isolatedContextOptions } = contextOptions;
+      this.isolatedWindowOptions = { ...baseOptions, contextOptions: isolatedContextOptions };
       this.preparedCATrust = preparedCATrust;
       this.lastLaunchOptions = { ...options, clearCaCert: undefined };
     } catch (error) {
+      if (this.contexts.length > 0) await this.close({ preserveLaunchOptions: true }).catch(() => {});
       await preparedCATrust?.cleanup();
       throw error;
     }
@@ -302,37 +327,68 @@ export class BrowserManager {
     });
   }
 
-  /**
-   * Replay committed session media state on newly registered pages.
-   * Explicit tabs await this before navigation; popup replay precedes subsequent CLI actions, not their first script.
-   */
+  /** Explicit tabs await replay before their first navigation. */
   async applyStoredPageState(page: Page): Promise<void> {
-    if (!this.mediaEmulation) {
-      return;
-    }
-    const opts: Record<string, unknown> = {};
-    if (this.mediaEmulation.media !== undefined) {
-      opts.media = this.mediaEmulation.media;
-    }
-    if (this.mediaEmulation.colorScheme !== undefined) {
-      opts.colorScheme = this.mediaEmulation.colorScheme;
-    }
-    await page.emulateMedia(opts);
+    await this.tabLifecycle.initialize(page);
+    if (this.viewportSettings) await this.applyViewport(page, this.viewportSettings);
+    if (this.mediaEmulation) await page.emulateMedia(this.mediaEmulation);
   }
 
-  /** Record page-level emulation and apply it to the active page. */
   async setMediaEmulation(state: MediaEmulationState): Promise<void> {
     const next = { ...this.mediaEmulation, ...state };
-    const page = this.getPage();
-    const opts: Record<string, unknown> = {};
-    if (next.media !== undefined) {
-      opts.media = next.media;
-    }
-    if (next.colorScheme !== undefined) {
-      opts.colorScheme = next.colorScheme;
-    }
-    await page.emulateMedia(opts);
+    await this.getPage().emulateMedia(next);
     this.mediaEmulation = next;
+  }
+
+  private async applyViewport(page: Page, viewport: ViewportSettings): Promise<void> {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    const existing = this.pageEmulation.get(page);
+    if (!existing && !viewport.deviceScaleFactor && !viewport.userAgent && !viewport.hasTouch) return;
+    const session = existing ?? await page.context().newCDPSession(page);
+    this.pageEmulation.set(page, session);
+    await session.send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height,
+      deviceScaleFactor: viewport.deviceScaleFactor ?? 1, mobile: viewport.mobile ?? false });
+    await session.send('Emulation.setTouchEmulationEnabled', { enabled: viewport.hasTouch ?? false });
+    if (viewport.userAgent) await session.send('Emulation.setUserAgentOverride', { userAgent: viewport.userAgent });
+  }
+
+  async setViewport(viewport: ViewportSettings): Promise<void> {
+    const next = { ...this.viewportSettings, ...viewport };
+    await this.applyViewport(this.getPage(), next);
+    this.viewportSettings = next;
+  }
+
+  private async applyContextPermissions(context: BrowserContext): Promise<void> {
+    for (const [origin, names] of this.permissions) {
+      await context.grantPermissions([...names], origin ? { origin } : undefined);
+    }
+  }
+
+  async grantPermissions(names: string[], origin?: string) {
+    const permissions = new Set([...(this.permissions.get(origin ?? '') ?? []), ...names]);
+    await this.getContext().grantPermissions([...permissions], origin ? { origin } : undefined);
+    this.permissions.set(origin ?? '', permissions);
+  }
+
+  async setGeolocation(value: NonNullable<ContextSettings['geolocation']>) {
+    await this.getContext().setGeolocation(value);
+    await this.grantPermissions(['geolocation']);
+    this.contextSettings.geolocation = value;
+  }
+
+  async setExtraHTTPHeaders(value: NonNullable<ContextSettings['extraHTTPHeaders']>) {
+    await this.getContext().setExtraHTTPHeaders(value);
+    this.contextSettings.extraHTTPHeaders = value;
+  }
+
+  async setHTTPCredentials(value: NonNullable<ContextSettings['httpCredentials']>) {
+    await this.getContext().setHTTPCredentials(value);
+    this.contextSettings.httpCredentials = value;
+  }
+
+  async setOffline(value: boolean) {
+    await this.getContext().setOffline(value);
+    this.contextSettings.offline = value;
   }
 
   /** Drop refs and frame scope after a navigation. */
@@ -406,10 +462,9 @@ export class BrowserManager {
   }
 
   getContext(): BrowserContext {
-    const context = this.contexts[this.contexts.length - 1];
-    if (!context) {
-      throw new Error('No browser context available. Call launch() first.');
-    }
+    this.pruneClosedPages();
+    const context = this.pages[this.activePageIndex]?.context() ?? this.contexts[0];
+    if (!context) throw new Error('No browser context available. Call launch() first.');
     return context;
   }
 
@@ -458,17 +513,15 @@ export class BrowserManager {
   // ── Tab management ──────────────────────────────────────────────────────
 
   async newTab(url?: string, label?: string): Promise<Page> {
-    const context = this.contexts[this.contexts.length - 1];
-    if (!context) {
-      throw new Error('No browser context available. Call launch() first.');
-    }
+    const context = this.getContext();
     if (label && this.tabLabels.has(label)) {
       throw new Error(`Tab label "${label}" is already in use.`);
     }
     const page = await context.newPage();
     this.registerPage(page);
     this.invalidateSnapshotState();
-    this.activePageIndex = this.pages.length - 1;
+    this.activePageIndex = this.pages.indexOf(page);
+    await page.bringToFront();
     if (label) {
       this.tabLabels.set(label, page);
     }
@@ -483,11 +536,52 @@ export class BrowserManager {
     return page;
   }
 
+  async newWindow(viewport?: { width: number; height: number }) {
+    if (!this.isolatedWindowOptions) throw new Error('No browser available. Call launch() first.');
+    const options = this.isolatedWindowOptions;
+    const context = await launchContext({ ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
+    try {
+      await this.applyContextPermissions(context);
+      const page = await context.newPage();
+      this.contexts.push(context);
+      context.once('close', () => {
+        this.contexts = this.contexts.filter(open => open !== context);
+      });
+      context.on('page', (created) => this.registerPage(created));
+      this.registerPage(page);
+      page.once('close', () => {
+        if (context.pages().length === 0) void context.close().catch(() => {});
+      });
+      await this.pageSetup.get(page);
+      if (viewport) await this.applyViewport(page, viewport);
+      await this.switchTab(this.pages.indexOf(page));
+      return { tabId: this.tabIds.get(page), total: this.pages.length };
+    } catch (error) {
+      await context.close().catch(() => {});
+      throw error;
+    }
+  }
+
+  private resolveTab(target: string) {
+    const page = this.pages.find(candidate => this.tabIds.get(candidate) === target)
+      ?? this.tabLabels.get(target) ?? (/^\d+$/.test(target) ? this.pages[Number(target)] : undefined);
+    if (!page || page.isClosed()) throw new Error(`Unknown tab "${target}". Run 'tab' to list tabs.`);
+    return page;
+  }
+
+  async setTabKeep(keep: TabKeep, target?: string) {
+    this.pruneClosedPages();
+    const page = target ? this.resolveTab(target) : this.getPage();
+    await this.tabLifecycle.set(page, keep, () => this.pages[this.activePageIndex] === page, this.lastLaunchOptions?.headless ?? true);
+    const label = [...this.tabLabels].find(([, labelled]) => labelled === page)?.[0] ?? null;
+    return { tabId: this.tabIds.get(page), label, keep };
+  }
+
   getTabId(page: Page): string | undefined {
     return this.tabIds.get(page);
   }
 
-  getTabList(): Array<{ index: number; tabId: string; label?: string; url: string; title: string }> {
+  getTabList(): Array<{ index: number; tabId: string; label?: string; url: string; title: string; active: boolean; keep: TabKeep }> {
     this.pruneClosedPages();
     return this.pages.map((page, index) => ({
       index,
@@ -495,6 +589,8 @@ export class BrowserManager {
       label: [...this.tabLabels.entries()].find(([, labelledPage]) => labelledPage === page)?.[0],
       url: page.url(),
       title: page.url(), // title() is async, use url as sync fallback
+      active: index === this.activePageIndex,
+      keep: this.tabLifecycle.mode(page),
     }));
   }
 
@@ -503,21 +599,16 @@ export class BrowserManager {
     if (index < 0 || index >= this.pages.length) {
       throw new Error(`Tab index ${index} out of range (0-${this.pages.length - 1}).`);
     }
+    const page = this.pages[index];
+    await this.tabLifecycle.thaw(page);
+    await page.bringToFront();
     this.invalidateSnapshotState();
-    this.activePageIndex = index;
-    this.activeFrame = null;
-    await this.pages[index].bringToFront();
+    this.activePageIndex = this.pages.indexOf(page);
   }
 
   async switchTabTarget(target: string): Promise<void> {
     this.pruneClosedPages();
-    const page = this.pages.find(candidate => this.tabIds.get(candidate) === target)
-      ?? this.tabLabels.get(target);
-    if (!page || page.isClosed()) throw new Error(`Unknown tab "${target}". Run 'tab' to list tabs.`);
-    this.invalidateSnapshotState();
-    this.activePageIndex = this.pages.indexOf(page);
-    this.activeFrame = null;
-    await page.bringToFront();
+    await this.switchTab(this.pages.indexOf(this.resolveTab(target)));
   }
 
   async closeTab(index?: number): Promise<void> {
@@ -543,10 +634,8 @@ export class BrowserManager {
   }
 
   async closeTabTarget(target: string): Promise<void> {
-    const page = this.pages.find(candidate => this.tabIds.get(candidate) === target)
-      ?? this.tabLabels.get(target);
-    if (!page) throw new Error(`Unknown tab "${target}". Run 'tab' to list tabs.`);
-    await this.closeTab(this.pages.indexOf(page));
+    this.pruneClosedPages();
+    await this.closeTab(this.pages.indexOf(this.resolveTab(target)));
   }
 
   getDialogStatus(): { open: boolean; type?: string; message?: string } {
@@ -589,7 +678,11 @@ export class BrowserManager {
   }
 
   async waitForPageSetup(): Promise<void> {
-    await this.pageSetup.get(this.getPage());
+    this.pruneClosedPages();
+    const page = this.pages[this.activePageIndex];
+    if (!page) return;
+    await this.tabLifecycle.thaw(page);
+    await this.pageSetup.get(page);
   }
 
   private async cdpDeadline<T>(operation: Promise<T>): Promise<T> {
@@ -887,10 +980,14 @@ export class BrowserManager {
     this.tabIds = new Map();
     this.tabLabels = new Map();
     this.nextTabId = 1;
-    this.mediaEmulation = null;
+    this.isolatedWindowOptions = undefined;
     this.streamUrl = null;
     if (!options.preserveLaunchOptions) {
       this.lastLaunchOptions = null;
+      this.mediaEmulation = null;
+      this.viewportSettings = undefined;
+      this.contextSettings = {};
+      this.permissions.clear();
     }
     if (streamError) throw streamError;
   }

@@ -13,7 +13,7 @@ This pass adds frame-aware semantic and positional locators, text extraction, to
 |---|---|
 | Snapshots and images | Cursor hints, numbered annotations, and snapshot, URL, and image diffs passed on both binaries against the same loopback fixture. |
 | Sessions and storage | Automatic restore options, portable sessionStorage, encrypted state, cookie import, named credentials and authentication |
-| Tabs and browser settings | Background lifecycle, isolated windows, clipboard, permissions, and settings across relaunch |
+| Tabs and browser settings | Background modes, isolated windows, clipboard, permissions, and settings across relaunch implemented and verified. The upstream headless clipboard difference is recorded below. |
 | Network and debugging | Route CORS options, response bodies, React, vitals, and accessibility commands |
 | Command contract | Compare the remaining flags, output fields, error behavior, and protocol aliases |
 
@@ -22,6 +22,8 @@ The official agent-browser binary and the cloak-agent checkout both passed a loo
 Build and Go tests passed. The daemon suite passed 128 tests with four skips. Native browser tests use Google Chrome 159.0.8154.59 with the sandbox enabled. CloakBrowser's wrapper remains at 0.8.0 with Playwright 1.65.2. The newest CloakBrowser Pro Chromium, 158.0.8127.36.1, is below the 159.0.8154.58 floor and was never launched. The initial stock Chrome stealth diagnostic reported 27 passes and 4 failures across 56 rows. The user approved local installation with that result disclosed. [CloakBrowser releases](https://github.com/CloakHQ/CloakBrowser/releases)
 
 The capture tests also verified actionable cursor refs, temporary overlay cleanup, PNG diff artifacts, and that URL comparison leaves the active tab on the second URL. Image baselines support PNG and JPEG, the two screenshot output formats. Cloak-agent retains its existing base64 response for unannotated captures without a path.
+
+Both CLIs passed the loopback freeze and thaw workflow, isolated cookie storage in a new window, and carried viewport scale, color scheme, and reduced motion across an explicit relaunch. Cloak-agent uses a separate sandboxed Chromium process for an isolated window so persistent profiles can open one without sharing storage. Cloak-agent also transferred fixture text through headless copy and paste. Upstream reported success for both clipboard commands but left the fixture input empty in that comparison.
 
 ## Reusable Lessons
 

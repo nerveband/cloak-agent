@@ -1002,3 +1002,27 @@ func TestCaptureParityParser(t *testing.T) {
 		t.Fatal("invalid diff URL flags accepted")
 	}
 }
+
+func TestBrowserSettingsParityParser(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"tab", "keep", "frozen", "t2"}, "tabId", "t2"},
+		{[]string{"window", "new"}, "action", "window_new"},
+		{[]string{"clipboard", "write", "one", "two"}, "text", "one two"},
+		{[]string{"set", "permissions", "clipboard-read"}, "action", "permissions"},
+		{[]string{"set", "viewport", "800", "600", "1.5"}, "deviceScaleFactor", 1.5},
+		{[]string{"set", "media", "dark", "reduced-motion"}, "reducedMotion", "reduce"},
+		{[]string{"set", "offline"}, "enabled", true},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			command, err := ParseArgs(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, tc.key, tc.want)
+		})
+	}
+}

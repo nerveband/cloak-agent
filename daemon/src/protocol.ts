@@ -6,6 +6,7 @@ import { z } from 'zod';
 const base = {
   id: z.string(),
   dryRun: z.boolean().optional(),
+  relaunch: z.boolean().optional(),
 };
 
 // ---------------------------------------------------------------------------
@@ -215,6 +216,11 @@ const styles = z.object({ ...base, action: z.literal('styles'), selector: z.stri
 
 // --- Tabs ---
 const tab_new = z.object({ ...base, action: z.literal('tab_new'), url: z.string().optional(), label: z.string().optional() });
+const tab_keep = z.object({ ...base, action: z.literal('tab_keep'), tabId: z.string().optional(), keep: z.enum(['live', 'throttled', 'frozen']) });
+const window_new = z.object({ ...base, action: z.literal('window_new'), viewport: viewportObj.optional() });
+const clipboard = z.object({ ...base, action: z.literal('clipboard'), operation: z.enum(['read', 'write', 'copy', 'paste']).optional(),
+  subAction: z.enum(['read', 'write', 'copy', 'paste']).optional(), text: z.string().optional(), value: z.string().optional() });
+const permissions = z.object({ ...base, action: z.literal('permissions'), permissions: z.array(z.string()), origin: z.url().optional() });
 const tab_list = z.object({ ...base, action: z.literal('tab_list') });
 const tab_switch = z.object({ ...base, action: z.literal('tab_switch'), index: z.number().optional(), target: z.string().optional() });
 const tab_close = z.object({ ...base, action: z.literal('tab_close'), index: z.number().optional(), target: z.string().optional() });
@@ -249,13 +255,13 @@ const requests = z.object({ ...base, action: z.literal('requests'), filter: z.st
 const request_detail = z.object({ ...base, action: z.literal('request_detail'), requestId: z.string() });
 
 // --- Settings ---
-const viewport = z.object({ ...base, action: z.literal('viewport'), width: z.number(), height: z.number() });
-const device = z.object({ ...base, action: z.literal('device'), name: z.string() });
+const viewport = z.object({ ...base, action: z.literal('viewport'), width: z.number().int().positive(), height: z.number().int().positive(), deviceScaleFactor: z.number().positive().optional() });
+const device = z.object({ ...base, action: z.literal('device'), name: z.string().optional(), device: z.string().optional() });
 const geolocation = z.object({ ...base, action: z.literal('geolocation'), latitude: z.number(), longitude: z.number(), accuracy: z.number().optional() });
 const headers = z.object({ ...base, action: z.literal('headers'), headers: z.record(z.string(), z.string()) });
 const credentials = z.object({ ...base, action: z.literal('credentials'), username: z.string(), password: z.string() });
-const offline = z.object({ ...base, action: z.literal('offline'), enabled: z.boolean() });
-const emulatemedia = z.object({ ...base, action: z.literal('emulatemedia'), media: z.enum(['screen', 'print', 'null']).optional(), colorScheme: z.enum(['light', 'dark', 'no-preference', 'null']).optional() });
+const offline = z.object({ ...base, action: z.literal('offline'), enabled: z.boolean().optional(), offline: z.boolean().optional() });
+const emulatemedia = z.object({ ...base, action: z.literal('emulatemedia'), media: z.enum(['screen', 'print', 'null']).optional(), colorScheme: z.enum(['light', 'dark', 'no-preference', 'null']).optional(), reducedMotion: z.enum(['reduce', 'no-preference', 'null']).optional() });
 
 // --- State ---
 const stateName = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.json)?$/);
@@ -336,7 +342,7 @@ const allSchemas = [
   // Element info
   gettext, innerhtml, inputvalue, getattribute, isvisible, isenabled, ischecked, count, boundingbox, styles,
   // Tabs
-  tab_new, tab_list, tab_switch, tab_close, frame,
+  tab_new, tab_list, tab_switch, tab_close, tab_keep, window_new, clipboard, frame,
   // Cookies / Storage
   cookies_get, cookies_set, cookies_clear, storage_get, storage_set, storage_clear,
   // Dialog
@@ -344,7 +350,7 @@ const allSchemas = [
   // Network
   route, unroute, requests, request_detail, har_start, har_stop,
   // Settings
-  viewport, device, geolocation, headers, credentials, offline, emulatemedia,
+  viewport, device, geolocation, headers, credentials, offline, emulatemedia, permissions,
   // State
   state_save, state_load, state_list, state_show, state_rename, state_clear, state_clean,
   // Debug
@@ -523,7 +529,7 @@ function safetyMetadata(action: string): Record<string, boolean | string> {
     'launch', 'navigate', 'back', 'forward', 'reload', 'close',
     'click', 'fill', 'type', 'check', 'uncheck', 'hover', 'focus', 'dblclick', 'tap',
     'select', 'upload', 'drag', 'press', 'keydown', 'keyup', 'scroll',
-    'scrollintoview', 'tab_new', 'tab_switch', 'tab_close', 'cookies_set',
+    'scrollintoview', 'tab_new', 'tab_switch', 'tab_close', 'tab_keep', 'window_new', 'clipboard', 'permissions', 'cookies_set',
     'cookies_clear', 'storage_set', 'storage_clear', 'dialog', 'route',
     'unroute', 'viewport', 'device', 'geolocation', 'headers', 'credentials',
     'offline', 'emulatemedia', 'state_load', 'highlight', 'trace_start',

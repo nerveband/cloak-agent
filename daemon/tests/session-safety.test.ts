@@ -176,6 +176,63 @@ describe('session page safety', () => {
     expect(() => browser.getLocatorForRef(ref)).toThrow('Unknown ref');
   });
 
+  it('manages background tabs, thaws selected tabs, and isolates window cookies', async () => {
+    const original = browser.getPage();
+    const first = browser.getTabId(original)!;
+    await original.evaluate(() => { document.cookie = 'only_first=1; Secure'; });
+    const originalContext = browser.getContext();
+    const second = await browser.newTab('https://review.invalid/second', 'test-tab');
+    const response = await executeCommand(browser, { id: 'freeze', action: 'tab_keep', tabId: first, keep: 'frozen' });
+    expect(response, JSON.stringify(response)).toMatchObject({ ok: true, data: { tabId: first, keep: 'frozen' } });
+    expect(browser.getTabList()[0].keep).toBe('frozen');
+    await browser.switchTabTarget(first);
+    expect(await original.title()).toBe('');
+    expect(browser.getTabList()[0].keep).toBe('throttled');
+    const cannotFreeze = await executeCommand(browser, { id: 'active', action: 'tab_keep', keep: 'frozen' });
+    expect(cannotFreeze).toMatchObject({ ok: false, error: expect.stringContaining('active tab') });
+    await browser.switchTabTarget('test-tab');
+    expect(browser.getPage()).toBe(second);
+    const isolated = await executeCommand(browser, { id: 'window', action: 'window_new' });
+    expect(isolated, JSON.stringify(isolated)).toMatchObject({ ok: true, data: { total: 3 } });
+    expect(browser.getContext()).not.toBe(originalContext);
+    expect(await browser.getContext().cookies('https://review.invalid')).toEqual([]);
+    await browser.switchTabTarget(first);
+    expect(browser.getContext()).toBe(originalContext);
+    expect(await originalContext.cookies('https://review.invalid')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'only_first' })]));
+  });
+
+  it('replays viewport, media, permissions, and headers after relaunch', async () => {
+    await browser.setViewport({ width: 512, height: 460, deviceScaleFactor: 2 });
+    await browser.setMediaEmulation({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await browser.setExtraHTTPHeaders({ 'X-Session-Test': 'present' });
+    await browser.grantPermissions(['geolocation'], 'https://review.invalid');
+    await browser.launch();
+    await browser.getContext().route('https://review.invalid/**', route => {
+      expect(route.request().headers()['x-session-test']).toBe('present');
+      return route.fulfill({ contentType: 'text/html', body: '<input id="text">' });
+    });
+    await browser.getPage().goto('https://review.invalid/');
+    expect(await browser.getPage().evaluate(async () => ({
+      width: innerWidth, scale: devicePixelRatio, dark: matchMedia('(prefers-color-scheme: dark)').matches,
+      motion: matchMedia('(prefers-reduced-motion: reduce)').matches,
+      permission: (await navigator.permissions.query({ name: 'geolocation' })).state,
+    }))).toEqual({ width: 512, scale: 2, dark: true, motion: true, permission: 'granted' });
+  });
+
+  it('reads and writes the isolated headless Chromium clipboard', async () => {
+    await browser.grantPermissions(['clipboard-read', 'clipboard-write'], 'https://review.invalid');
+    const starting = await browser.getPage().evaluate(() => navigator.clipboard.readText());
+    try {
+      const write = await executeCommand(browser, { id: 'write', action: 'clipboard', operation: 'write', text: 'fixture clipboard' });
+      expect(write, JSON.stringify(write)).toMatchObject({ ok: true, data: { written: 'fixture clipboard' } });
+      const read = await executeCommand(browser, { id: 'read', action: 'clipboard', operation: 'read' });
+      expect(read, JSON.stringify(read)).toMatchObject({ ok: true, data: { text: 'fixture clipboard' } });
+    } finally {
+      await browser.getPage().evaluate(value => navigator.clipboard.writeText(value), starting);
+    }
+  });
+
   it('merges sequential media settings on new pages', async () => {
     await browser.setMediaEmulation({ colorScheme: 'dark' });
     await browser.setMediaEmulation({ media: 'print' });

@@ -11,6 +11,7 @@ import (
 
 // GlobalFlags holds CLI-wide flags extracted before the subcommand.
 type GlobalFlags struct {
+	Relaunch      bool   // --relaunch
 	Annotate      bool   // --annotate on screenshot
 	Session       string // --session <name>, default "default"
 	JSONOutput    bool   // --json / --output json
@@ -53,6 +54,8 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 			}
 		case "--annotate":
 			gf.Annotate = true
+		case "--relaunch":
+			gf.Relaunch = true
 		case "--json":
 			gf.JSONOutput = true
 		case "--output":
@@ -678,6 +681,20 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				}
 			}
 			return m, nil
+		case "keep":
+			if len(rest) < 2 || len(rest) > 3 {
+				return nil, fmt.Errorf("tab keep requires live, throttled, or frozen and an optional tab")
+			}
+			switch rest[1] {
+			case "live", "throttled", "frozen":
+			default:
+				return nil, fmt.Errorf("invalid tab keep mode: %s", rest[1])
+			}
+			m := map[string]interface{}{"action": "tab_keep", "keep": rest[1]}
+			if len(rest) == 3 {
+				m["tabId"] = rest[2]
+			}
+			return m, nil
 		case "list":
 			return map[string]interface{}{"action": "tab_list"}, nil
 		case "close":
@@ -695,6 +712,35 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				return map[string]interface{}{"action": "tab_switch", "index": n}, nil
 			}
 			return map[string]interface{}{"action": "tab_switch", "target": rest[0]}, nil
+		}
+
+	case "window":
+		if len(rest) != 1 || rest[0] != "new" {
+			return nil, fmt.Errorf("window requires the new subcommand")
+		}
+		return map[string]interface{}{"action": "window_new"}, nil
+
+	case "clipboard":
+		if len(rest) == 0 {
+			return map[string]interface{}{"action": "clipboard", "operation": "read"}, nil
+		}
+		switch rest[0] {
+		case "read", "copy", "paste":
+			if len(rest) != 1 {
+				return nil, fmt.Errorf("clipboard %s takes no arguments", rest[0])
+			}
+			return map[string]interface{}{"action": "clipboard", "operation": rest[0]}, nil
+		case "write":
+			value := rest[1:]
+			if len(value) > 0 && value[0] == "--" {
+				value = value[1:]
+			}
+			if len(value) == 0 {
+				return nil, fmt.Errorf("clipboard write requires text")
+			}
+			return map[string]interface{}{"action": "clipboard", "operation": "write", "text": strings.Join(value, " ")}, nil
+		default:
+			return nil, fmt.Errorf("unknown clipboard operation: %s", rest[0])
 		}
 
 	case "frame":
@@ -771,13 +817,23 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			if err != nil {
 				return nil, fmt.Errorf("viewport height must be numeric: %s", rest[2])
 			}
-			return map[string]interface{}{"action": "viewport", "width": w, "height": h}, nil
+			m := map[string]interface{}{"action": "viewport", "width": w, "height": h}
+			if len(rest) == 4 {
+				scale, err := strconv.ParseFloat(rest[3], 64)
+				if err != nil || scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+					return nil, fmt.Errorf("viewport scale must be a finite positive number")
+				}
+				m["deviceScaleFactor"] = scale
+			} else if len(rest) > 4 {
+				return nil, fmt.Errorf("set viewport accepts width, height, and an optional scale")
+			}
+			return m, nil
 		case "device":
 			if len(rest) < 2 {
 				return nil, fmt.Errorf("set device requires a name")
 			}
 			return map[string]interface{}{"action": "device", "name": rest[1]}, nil
-		case "geo":
+		case "geo", "geolocation":
 			if len(rest) < 3 {
 				return nil, fmt.Errorf("set geo requires latitude and longitude")
 			}
@@ -791,10 +847,22 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			}
 			return map[string]interface{}{"action": "geolocation", "latitude": lat, "longitude": lon}, nil
 		case "offline":
-			if len(rest) < 2 {
-				return nil, fmt.Errorf("set offline requires on or off")
+			enabled := true
+			if len(rest) > 1 {
+				switch rest[1] {
+				case "on", "true":
+				case "off", "false":
+					enabled = false
+				default:
+					return nil, fmt.Errorf("set offline requires on or off")
+				}
 			}
-			return map[string]interface{}{"action": "offline", "enabled": rest[1] == "on"}, nil
+			return map[string]interface{}{"action": "offline", "enabled": enabled}, nil
+		case "permissions":
+			if len(rest) < 2 {
+				return nil, fmt.Errorf("set permissions requires at least one permission")
+			}
+			return map[string]interface{}{"action": "permissions", "permissions": rest[1:]}, nil
 		case "headers":
 			if len(rest) < 2 {
 				return nil, fmt.Errorf("set headers requires a JSON string")
@@ -804,16 +872,26 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				return nil, fmt.Errorf("invalid JSON for headers: %w", err)
 			}
 			return map[string]interface{}{"action": "headers", "headers": headers}, nil
-		case "credentials":
+		case "credentials", "auth":
 			if len(rest) < 3 {
 				return nil, fmt.Errorf("set credentials requires username and password")
 			}
 			return map[string]interface{}{"action": "credentials", "username": rest[1], "password": rest[2]}, nil
 		case "media":
-			if len(rest) < 2 {
-				return nil, fmt.Errorf("set media requires a color scheme")
+			media := map[string]interface{}{"action": "emulatemedia", "colorScheme": "no-preference", "reducedMotion": "no-preference"}
+			for _, mode := range rest[1:] {
+				switch mode {
+				case "dark", "light", "no-preference":
+					media["colorScheme"] = mode
+				case "reduce", "reduced-motion":
+					media["reducedMotion"] = "reduce"
+				case "print", "screen":
+					media["media"] = mode
+				default:
+					return nil, fmt.Errorf("unknown media setting: %s", mode)
+				}
 			}
-			return map[string]interface{}{"action": "emulatemedia", "colorScheme": rest[1]}, nil
+			return media, nil
 		default:
 			return nil, fmt.Errorf("unknown set subcommand: %s", rest[0])
 		}

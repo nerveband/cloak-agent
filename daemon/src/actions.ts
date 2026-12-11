@@ -91,7 +91,15 @@ export async function executeCommand(
   const { id } = command;
 
   try {
-    if (browser.isLaunched() && !command.dryRun && command.action !== 'close') await browser.waitForPageSetup();
+    if (browser.isLaunched() && !command.dryRun) {
+      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list',
+        'state_list', 'state_show', 'state_clear', 'state_clean', 'state_rename'].includes(command.action)) {
+        const previousURL = browser.getPage().url();
+        await browser.launch(browser.getLastLaunchOptions() ?? {});
+        if (command.action !== 'navigate' && previousURL !== 'about:blank') await browser.getPage().goto(previousURL);
+      }
+      if (command.action !== 'close') await browser.waitForPageSetup();
+    }
     switch (command.action) {
       case 'webmcp_list':
       case 'webmcp_call': {
@@ -109,7 +117,8 @@ export async function executeCommand(
             `Launch browser${command.url ? ` and navigate to ${command.url}` : ''} (headless=${command.headless ?? true})`,
           );
         }
-        await browser.launch(buildLaunchOptions(command));
+        const previousOptions = command.relaunch ? browser.getLastLaunchOptions() ?? {} : {};
+        await browser.launch({ ...previousOptions, ...buildLaunchOptions(command) });
 
         // If a URL was provided, navigate to it after launch
         if (command.url) {
@@ -845,6 +854,37 @@ export async function executeCommand(
         return successResponse(id, { ...tab, url: newPage.url() });
       }
 
+      case 'tab_keep':
+        if (command.dryRun) return dryRun(id, `Set tab background mode to ${command.keep}`);
+        return successResponse(id, await browser.setTabKeep(command.keep, command.tabId));
+
+      case 'window_new':
+        if (command.dryRun) return dryRun(id, 'Open a window with isolated browser storage');
+        return successResponse(id, await browser.newWindow(command.viewport));
+
+      case 'clipboard': {
+        const operation = command.subAction ?? command.operation ?? 'read';
+        if (command.dryRun) return dryRun(id, `Clipboard ${operation}`);
+        const page = browser.getPage();
+        const frame = browser.getFrame();
+        switch (operation) {
+          case 'read':
+            return successResponse(id, { text: await frame.evaluate(() => navigator.clipboard.readText()) });
+          case 'write': {
+            const text = command.text ?? command.value;
+            if (text === undefined) throw new Error('Clipboard write requires text.');
+            await frame.evaluate(value => navigator.clipboard.writeText(value), text);
+            return successResponse(id, { written: text });
+          }
+          case 'copy':
+            await page.keyboard.press('ControlOrMeta+C');
+            return successResponse(id, { copied: true });
+          case 'paste':
+            await page.keyboard.press('ControlOrMeta+V');
+            return successResponse(id, { pasted: true });
+        }
+      }
+
       case 'tab_list': {
         if (command.dryRun) return dryRun(id, 'List all open tabs');
         const tabs = browser.getTabList();
@@ -1083,89 +1123,69 @@ export async function executeCommand(
 
       case 'viewport': {
         if (command.dryRun) return dryRun(id, `Set viewport to ${command.width}x${command.height}`);
-        const page = browser.getPage();
-        await page.setViewportSize({ width: command.width, height: command.height });
-        return successResponse(id, { width: command.width, height: command.height });
+        const { width, height, deviceScaleFactor } = command;
+        await browser.setViewport({ width, height, ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }) });
+        return successResponse(id, { width, height, ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }) });
       }
 
       case 'device': {
-        if (command.dryRun) return dryRun(id, `Emulate device "${command.name}"`);
-        const deviceDescriptor = devices[command.name];
-        if (!deviceDescriptor) {
-          return errorResponse(
-            id,
-            `Unknown device "${command.name}". Examples: ${Object.keys(devices).slice(0, 10).join(', ')}...`,
-          );
-        }
-        const page = browser.getPage();
-        const ctx = browser.getContext();
-        if (deviceDescriptor.viewport) {
-          await page.setViewportSize(deviceDescriptor.viewport);
-        }
-        if (deviceDescriptor.userAgent) {
-          await ctx.setExtraHTTPHeaders({ 'User-Agent': deviceDescriptor.userAgent });
-        }
-        return successResponse(id, {
-          device: command.name,
-          viewport: deviceDescriptor.viewport,
-          userAgent: deviceDescriptor.userAgent,
-        });
+        const name = command.device ?? command.name;
+        if (!name) throw new Error('Device name is required.');
+        if (command.dryRun) return dryRun(id, `Emulate device "${name}"`);
+        const descriptor = devices[name];
+        if (!descriptor) throw new Error(`Unknown device "${name}". Examples: ${Object.keys(devices).slice(0, 10).join(', ')}.`);
+        await browser.setViewport({ ...descriptor.viewport, deviceScaleFactor: descriptor.deviceScaleFactor,
+          userAgent: descriptor.userAgent, hasTouch: descriptor.hasTouch, mobile: descriptor.isMobile });
+        return successResponse(id, { device: name, viewport: descriptor.viewport, userAgent: descriptor.userAgent });
       }
 
       case 'geolocation': {
-        if (command.dryRun) {
-          return dryRun(id, `Set geolocation to (${command.latitude}, ${command.longitude})`);
-        }
-        const ctx = browser.getContext();
-        const geo: { latitude: number; longitude: number; accuracy?: number } = {
-          latitude: command.latitude,
-          longitude: command.longitude,
-        };
-        if (command.accuracy !== undefined) geo.accuracy = command.accuracy;
-        await ctx.setGeolocation(geo);
-        await ctx.grantPermissions(['geolocation']);
+        if (command.dryRun) return dryRun(id, `Set geolocation to (${command.latitude}, ${command.longitude})`);
+        const geo = { latitude: command.latitude, longitude: command.longitude, accuracy: command.accuracy };
+        await browser.setGeolocation(geo);
         return successResponse(id, { geolocation: geo });
       }
 
+      case 'permissions': {
+        if (command.dryRun) return dryRun(id, `Grant ${command.permissions.length} browser permission(s)`);
+        const aliases: Record<string, string> = {
+          clipboardReadWrite: 'clipboard-read', clipboardSanitizedWrite: 'clipboard-write',
+          audioCapture: 'microphone', videoCapture: 'camera', midiSysex: 'midi-sysex',
+          backgroundSync: 'background-sync', paymentHandler: 'payment-handler',
+        };
+        await browser.grantPermissions(command.permissions.map(name => aliases[name] ?? name), command.origin);
+        return successResponse(id, { granted: command.permissions });
+      }
+
       case 'headers': {
-        if (command.dryRun) {
-          return dryRun(id, `Set ${Object.keys(command.headers).length} extra HTTP header(s)`);
-        }
-        const ctx = browser.getContext();
-        await ctx.setExtraHTTPHeaders(command.headers);
+        if (command.dryRun) return dryRun(id, `Set ${Object.keys(command.headers).length} extra HTTP header(s)`);
+        await browser.setExtraHTTPHeaders(command.headers);
         return successResponse(id, { headers: Object.keys(command.headers) });
       }
 
       case 'credentials': {
-        if (command.dryRun) return dryRun(id, `Set HTTP credentials for user "${command.username}"`);
-        const ctx = browser.getContext();
-        await ctx.setHTTPCredentials({
-          username: command.username,
-          password: command.password,
-        });
+        if (command.dryRun) return dryRun(id, 'Set HTTP authentication credentials');
+        await browser.setHTTPCredentials({ username: command.username, password: command.password });
         return successResponse(id, { username: command.username });
       }
 
       case 'offline': {
-        if (command.dryRun) return dryRun(id, `Set offline mode: ${command.enabled}`);
-        const ctx = browser.getContext();
-        await ctx.setOffline(command.enabled);
-        return successResponse(id, { offline: command.enabled });
+        const enabled = command.offline ?? command.enabled ?? true;
+        if (command.dryRun) return dryRun(id, `Set offline mode: ${enabled}`);
+        await browser.setOffline(enabled);
+        return successResponse(id, { offline: enabled });
       }
 
       case 'emulatemedia': {
         if (command.dryRun) return dryRun(id, 'Emulate media settings');
-        const state: { media?: 'screen' | 'print' | null; colorScheme?: 'light' | 'dark' | 'no-preference' | null } = {};
-        if (command.media !== undefined) {
-          state.media = command.media === 'null' ? null : command.media;
-        }
-        if (command.colorScheme !== undefined) {
-          state.colorScheme = command.colorScheme === 'null' ? null : command.colorScheme;
-        }
+        const state: Parameters<BrowserManager['setMediaEmulation']>[0] = {};
+        if (command.media !== undefined) state.media = command.media === 'null' ? null : command.media;
+        if (command.colorScheme !== undefined) state.colorScheme = command.colorScheme === 'null' ? null : command.colorScheme;
+        if (command.reducedMotion !== undefined) state.reducedMotion = command.reducedMotion === 'null' ? null : command.reducedMotion;
         await browser.setMediaEmulation(state);
         return successResponse(id, {
-          media: command.media ?? null,
-          colorScheme: command.colorScheme ?? null,
+          media: command.media ?? null, colorScheme: command.colorScheme ?? null,
+          ...(command.reducedMotion !== undefined && { reducedMotion: command.reducedMotion }),
           inheritedByNewTabs: true,
         });
       }
