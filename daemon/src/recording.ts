@@ -1,10 +1,10 @@
 // CDP screencast recording with transactional output and exact-rate frame timing.
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { mkdtemp, rename, rm, stat } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import type { Readable, Writable } from 'node:stream';
-import type { CDPSession, Page } from 'playwright-core';
+import type { CDPSession, Disposable, Page } from 'playwright-core';
 
 type Encoder = ChildProcessByStdio<Writable, null, Readable>;
 export const DEFAULT_FPS = 30;
@@ -13,6 +13,7 @@ export const MIN_FPS = 1;
 const TIMEOUT_MS = 5000;
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
+export interface RecordingOptions { cursor?: boolean; contactSheet?: boolean; contactSheetThreshold?: number }
 export interface RecordingResult {
   path: string;
   frames: number;
@@ -20,6 +21,9 @@ export interface RecordingResult {
   fps: number;
   durationMs: number;
   bytes: number;
+  contactSheetPath?: string;
+  contactSheetThreshold?: number;
+  contactSheetError?: string;
 }
 export interface RecordingStatus {
   active: boolean;
@@ -33,6 +37,10 @@ export interface RecordingStatus {
 interface Destination { path: string; directory: string; temporary: string; fps: number }
 interface Take {
   destination: Destination;
+  page: Page;
+  options: RecordingOptions;
+  cursorRegistration?: Disposable;
+  cursorKey?: string;
   session: CDPSession;
   encoder: Encoder;
   exited: Promise<{ code: number | null; signal: string | null }>;
@@ -84,6 +92,50 @@ async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
       timer = setTimeout(() => reject(new Error(`${label} timed out`)), TIMEOUT_MS);
     })]);
   } finally { clearTimeout(timer); }
+}
+
+function installCursor(key: string) {
+  const marker = document.createElement('div');
+  marker.setAttribute('aria-hidden', 'true');
+  marker.style.cssText = 'position:fixed;width:14px;height:14px;border:2px solid white;border-radius:50%;background:#d92340;pointer-events:none;z-index:2147483647;transform:translate(-50%,-50%)';
+  const move = (event: PointerEvent) => {
+    if (!marker.isConnected) document.documentElement?.append(marker);
+    marker.style.left = `${event.clientX}px`;
+    marker.style.top = `${event.clientY}px`;
+  };
+  document.addEventListener('pointermove', move, true);
+  Object.defineProperty(globalThis, key, { configurable: true, value: () => {
+    document.removeEventListener('pointermove', move, true);
+    marker.remove();
+    Reflect.deleteProperty(globalThis, key);
+  } });
+}
+
+async function removeCursor(take: Take) {
+  if (!take.cursorKey) return;
+  await take.cursorRegistration?.dispose().catch(() => {});
+  await take.page.evaluate(key => {
+    const cleanup = Reflect.get(globalThis, key);
+    if (typeof cleanup === 'function') cleanup();
+  }, take.cursorKey).catch(() => {});
+}
+
+async function renderContactSheet(destination: Destination, threshold: number) {
+  const output = destination.path.slice(0, -extname(destination.path).length) + '.contact-sheet.png';
+  const temporary = join(destination.directory, 'contact-sheet.png');
+  const filter = `select='not(n)+gt(scene,${threshold})',scale=240:-2,tile=5x4:padding=4:margin=4`;
+  const ffmpeg = spawn('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', destination.path,
+    '-vf', filter, '-frames:v', '1', '-threads', '1', temporary], { stdio: 'ignore' });
+  try {
+    await bounded(new Promise<void>((resolve, reject) => {
+      ffmpeg.once('error', reject);
+      ffmpeg.once('close', code => code === 0 ? resolve() : reject(new Error(`Contact sheet encoder exited with status ${code}`)));
+    }), 'Contact sheet');
+    await rename(temporary, output);
+    return output;
+  } finally {
+    if (ffmpeg.exitCode === null && ffmpeg.signalCode === null) ffmpeg.kill('SIGKILL');
+  }
 }
 
 export class RecordingManager {
@@ -138,14 +190,14 @@ export class RecordingManager {
     }
   }
 
-  async start(page: Page, path: string, fps?: number): Promise<RecordingStatus> {
+  async start(page: Page, path: string, fps?: number, options: RecordingOptions = {}): Promise<RecordingStatus> {
     return this.exclusive(async () => {
       if (this.take) throw new Error('Recording already active');
-      return this.begin(page, await this.prepare(path, fps));
+      return this.begin(page, await this.prepare(path, fps), options);
     });
   }
 
-  private async begin(page: Page, destination: Destination): Promise<RecordingStatus> {
+  private async begin(page: Page, destination: Destination, options: RecordingOptions): Promise<RecordingStatus> {
     let session: CDPSession | undefined;
     let take: Take | undefined;
     try {
@@ -154,7 +206,7 @@ export class RecordingManager {
       const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
         encoder.once('close', (code, signal) => resolve({ code, signal }));
       });
-      take = { destination, session, encoder, exited, epoch: Date.now(), started: performance.now(),
+      take = { destination, page, options, session, encoder, exited, epoch: Date.now(), started: performance.now(),
         frames: 0, captured: 0, stderr: '', stopping: false };
       const current = take;
       const fail = (error: Error) => {
@@ -180,6 +232,11 @@ export class RecordingManager {
         }
         current.frame = Buffer.from(event.data, 'base64');
       });
+      if (options.cursor) {
+        current.cursorKey = `__cloak_record_cursor_${current.epoch}`;
+        current.cursorRegistration = await page.addInitScript(installCursor, current.cursorKey);
+        await page.evaluate(installCursor, current.cursorKey);
+      }
       await bounded(session.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 }), 'CDP recording start');
       if (current.failure) throw current.failure;
       current.epoch = Date.now();
@@ -191,6 +248,7 @@ export class RecordingManager {
     } catch (error) {
       if (take) {
         clearInterval(take.timer);
+        await removeCursor(take);
         take.encoder.stdin.destroy();
         take.encoder.kill('SIGKILL');
         await bounded(take.exited, 'ffmpeg cleanup').catch(() => {});
@@ -239,9 +297,16 @@ export class RecordingManager {
       const { size } = await stat(take.destination.temporary);
       if (size === 0) throw new Error('ffmpeg produced an empty recording');
       await rename(take.destination.temporary, take.destination.path);
-      return { path: take.destination.path, frames: take.frames, capturedFrames: take.captured,
+      const result: RecordingResult = { path: take.destination.path, frames: take.frames, capturedFrames: take.captured,
         fps: take.destination.fps, durationMs, bytes: size };
+      if (take.options.contactSheet || take.options.contactSheetThreshold !== undefined) {
+        result.contactSheetThreshold = take.options.contactSheetThreshold ?? 0.05;
+        try { result.contactSheetPath = await renderContactSheet(take.destination, result.contactSheetThreshold); }
+        catch (error) { result.contactSheetError = error instanceof Error ? error.message : String(error); }
+      }
+      return result;
     } finally {
+      await removeCursor(take);
       take.encoder.stdin.destroy();
       if (take.encoder.exitCode === null && take.encoder.signalCode === null) take.encoder.kill('SIGKILL');
       await bounded(take.exited, 'ffmpeg cleanup').catch(() => {});
@@ -251,14 +316,14 @@ export class RecordingManager {
     }
   }
 
-  async restart(page: Page, path: string, fps?: number): Promise<{ previousPath: string | null; status: RecordingStatus }> {
+  async restart(page: Page, path: string, fps?: number, options: RecordingOptions = {}): Promise<{ previousPath: string | null; status: RecordingStatus }> {
     return this.exclusive(async () => {
       // Invalid paths, rates, missing encoders and unwritable parents leave the take running.
       const destination = await this.prepare(path, fps);
       let previousPath: string | null = null;
       try {
         if (this.take) previousPath = (await this.finish()).path;
-        return { previousPath, status: await this.begin(page, destination) };
+        return { previousPath, status: await this.begin(page, destination, options) };
       } catch (error) {
         await rm(destination.directory, { recursive: true, force: true });
         throw error;

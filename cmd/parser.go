@@ -14,6 +14,7 @@ type GlobalFlags struct {
 	Restore        bool
 	RestoreKey     string
 	RestoreOptions map[string]string
+	CaptureFlow    bool
 	Relaunch       bool   // --relaunch
 	Annotate       bool   // --annotate on screenshot
 	Session        string // --session <name>, default "default"
@@ -57,6 +58,13 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 			}
 		case "--annotate":
 			gf.Annotate = true
+		case "--capture":
+			if i+1 < len(args) && args[i+1] == "flow" {
+				gf.CaptureFlow = true
+				i++
+			} else {
+				rest = append(rest, args[i])
+			}
 		case "--relaunch":
 			gf.Relaunch = true
 		case "--restore":
@@ -78,6 +86,11 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 		case "--json":
 			gf.JSONOutput = true
 		case "--output":
+			if len(rest) >= 2 && rest[0] == "flow" && rest[1] == "save" && i+1 < len(args) && args[i+1] != "json" && args[i+1] != "human" {
+				rest = append(rest, args[i], args[i+1])
+				i++
+				continue
+			}
 			if len(rest) >= 2 && rest[0] == "diff" && rest[1] == "screenshot" &&
 				i+1 < len(args) && args[i+1] != "json" && args[i+1] != "human" {
 				rest = append(rest, args[i], args[i+1])
@@ -214,7 +227,7 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				if strings.HasPrefix(arg, "-") || m["url"] != nil {
 					return nil, fmt.Errorf("unexpected navigation argument: %s", arg)
 				}
-				m["action"], m["url"] = "navigate", arg
+				m["action"], m["url"] = "navigate", navigationURL(arg)
 			}
 		}
 		return m, nil
@@ -231,6 +244,12 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		}
 		return map[string]interface{}{"action": "pushstate", "url": rest[0]}, nil
 	case "close", "quit", "exit":
+		if len(rest) == 1 && rest[0] == "--all" {
+			return map[string]interface{}{"action": "close_all"}, nil
+		}
+		if len(rest) != 0 {
+			return nil, fmt.Errorf("close accepts only --all")
+		}
 		return map[string]interface{}{"action": "close"}, nil
 	case "doctor":
 		return map[string]interface{}{"action": "doctor"}, nil
@@ -526,19 +545,19 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				m["fullPage"] = true
 			case "--annotate":
 				m["annotate"] = true
-			case "--format", "--quality", "--screenshot-dir":
+			case "--format", "--quality", "--screenshot-dir", "--screenshot-format", "--screenshot-quality":
 				option := rest[i]
 				i++
 				if i == len(rest) {
 					return nil, fmt.Errorf("screenshot %s requires a value", option)
 				}
 				switch option {
-				case "--format":
+				case "--format", "--screenshot-format":
 					if rest[i] != "png" && rest[i] != "jpeg" {
 						return nil, fmt.Errorf("screenshot format must be png or jpeg")
 					}
 					m["type"] = rest[i]
-				case "--quality":
+				case "--quality", "--screenshot-quality":
 					value, err := strconv.Atoi(rest[i])
 					if err != nil || value < 0 || value > 100 {
 						return nil, fmt.Errorf("screenshot quality must be an integer from 0 to 100")
@@ -605,10 +624,18 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 
 	// ── eval ────────────────────────────────────────────────────────────
 	case "eval":
-		if len(rest) < 1 {
-			return nil, fmt.Errorf("eval requires a script")
-		}
-		return map[string]interface{}{"action": "evaluate", "expression": rest[0]}, nil
+		return parseEval(rest)
+
+	case "content", "setcontent", "clear", "selectall", "innertext", "setvalue", "dispatch",
+		"bringtofront", "mainframe", "confirm", "deny", "addscript", "addstyle", "addinitscript", "removeinitscript",
+		"evalhandle", "expose", "pause", "inspect", "timezone", "locale", "user_agent", "inserttext":
+		return parseCompatCommand(cmd, rest)
+	case "flow":
+		return parseFlow(rest)
+	case "batch":
+		return parseBatch(rest)
+	case "stream":
+		return parseStream(rest)
 
 	case "read":
 		m := map[string]interface{}{"action": "read"}
@@ -1134,7 +1161,14 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			if err != nil {
 				return nil, fmt.Errorf("mouse wheel delta must be numeric: %s", rest[1])
 			}
-			return map[string]interface{}{"action": "wheel", "deltaX": 0, "deltaY": delta}, nil
+			deltaX := 0
+			if len(rest) > 2 {
+				deltaX, err = strconv.Atoi(rest[2])
+				if err != nil || len(rest) > 3 {
+					return nil, fmt.Errorf("mouse wheel accepts a numeric vertical and optional horizontal delta")
+				}
+			}
+			return map[string]interface{}{"action": "wheel", "deltaX": deltaX, "deltaY": delta}, nil
 		default:
 			return nil, fmt.Errorf("unknown mouse subcommand: %s", rest[0])
 		}
@@ -1278,7 +1312,7 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		}
 	case "session":
 		if len(rest) < 1 {
-			return nil, fmt.Errorf("session requires a subcommand")
+			return map[string]interface{}{"action": "session_info"}, nil
 		}
 		switch rest[0] {
 		case "list":
@@ -1382,49 +1416,57 @@ func parseRecordArgs(rest []string) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("unknown record subcommand: %s", sub)
 	}
 
-	path := ""
-	fps := 0
-	fpsSet := false
+	command := map[string]interface{}{"action": "recording_" + sub}
+	positional := []string{}
 	for i := 1; i < len(rest); i++ {
 		arg := rest[i]
-		switch {
-		case arg == "--fps":
-			if i+1 >= len(rest) {
-				return nil, fmt.Errorf("--fps requires a value")
+		name, inline, hasInline := strings.Cut(arg, "=")
+		switch name {
+		case "--":
+			positional = append(positional, rest[i+1:]...)
+			i = len(rest)
+		case "--cursor":
+			command["cursor"] = true
+		case "--contact-sheet":
+			command["contactSheet"] = true
+		case "--fps", "--contact-sheet-threshold":
+			value := inline
+			if !hasInline {
+				if i+1 == len(rest) {
+					return nil, fmt.Errorf("%s requires a value", name)
+				}
+				i++
+				value = rest[i]
 			}
-			value, err := strconv.Atoi(rest[i+1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid --fps value: %s", rest[i+1])
+			if name == "--fps" {
+				fps, err := strconv.Atoi(value)
+				if err != nil || fps < 1 || fps > 60 {
+					return nil, fmt.Errorf("--fps must be between 1 and 60")
+				}
+				command["fps"] = fps
+			} else {
+				threshold, err := strconv.ParseFloat(value, 64)
+				if err != nil || math.IsNaN(threshold) || threshold < 0 || threshold > 1 {
+					return nil, fmt.Errorf("--contact-sheet-threshold must be between 0 and 1")
+				}
+				command["contactSheet"], command["contactSheetThreshold"] = true, threshold
 			}
-			fps = value
-			fpsSet = true
-			i++
-		case strings.HasPrefix(arg, "--fps="):
-			value, err := strconv.Atoi(strings.TrimPrefix(arg, "--fps="))
-			if err != nil {
-				return nil, fmt.Errorf("invalid --fps value: %s", strings.TrimPrefix(arg, "--fps="))
-			}
-			fps = value
-			fpsSet = true
-		case strings.HasPrefix(arg, "--"):
-			return nil, fmt.Errorf("unknown record option: %s", arg)
 		default:
-			if path != "" {
-				return nil, fmt.Errorf("record %s accepts one output path", sub)
+			if strings.HasPrefix(arg, "--") {
+				return nil, fmt.Errorf("unknown record option: %s", arg)
 			}
-			path = arg
+			positional = append(positional, arg)
 		}
 	}
-	if path == "" {
-		return nil, fmt.Errorf("record %s requires a path", sub)
+	if len(positional) < 1 || len(positional) > 2 {
+		return nil, fmt.Errorf("record %s requires an output path and accepts one optional URL", sub)
 	}
-
-	command := map[string]interface{}{"action": "recording_" + sub, "path": path}
-	if fpsSet {
-		if fps < 1 || fps > 60 {
-			return nil, fmt.Errorf("--fps must be between 1 and 60")
-		}
-		command["fps"] = fps
+	if filepath.Ext(positional[0]) == "" {
+		return nil, fmt.Errorf("recording path requires a filename extension")
+	}
+	command["path"] = positional[0]
+	if len(positional) == 2 {
+		command["url"] = navigationURL(positional[1])
 	}
 	return command, nil
 }

@@ -77,7 +77,16 @@ func WantsJSON(args []string) bool {
 	return err == nil && (info.Mode()&os.ModeCharDevice) == 0
 }
 
+type silentExit int
+
+func (silentExit) Error() string { return "command failed" }
+
 func PrintCLIError(err error, args []string) int {
+	var silent silentExit
+	if errors.As(err, &silent) {
+		return int(silent)
+	}
+
 	cliErr := WrapCLIError(err)
 	if cliErr == nil {
 		return 0

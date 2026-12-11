@@ -133,6 +133,27 @@ func Execute(args []string) error {
 	if err := applyGlobalCommandFlags(command, flags); err != nil {
 		return err
 	}
+	if command["action"] == "batch" {
+		if err := readBatch(command); err != nil {
+			return err
+		}
+	}
+	if command["action"] == "screenshot" && len(remaining) > 0 && remaining[0] == "screenshot" && command["path"] == nil && command["screenshotDir"] == nil {
+		directory := os.Getenv("CLOAK_AGENT_SCREENSHOT_DIR")
+		if directory == "" {
+			directory = filepath.Join(GetAppDir(), "tmp", "screenshots")
+		}
+		command["screenshotDir"] = directory
+	}
+	if useStdin, _ := command["_scriptStdin"].(bool); useStdin {
+		delete(command, "_scriptStdin")
+		const maxScriptBytes = 1024 * 1024
+		source, err := io.ReadAll(io.LimitReader(os.Stdin, maxScriptBytes+1))
+		if err != nil || len(source) > maxScriptBytes {
+			return fmt.Errorf("could not read script from standard input")
+		}
+		command["expression"] = string(source)
+	}
 	if useStdin, _ := command["_passwordStdin"].(bool); useStdin {
 		delete(command, "_passwordStdin")
 		if flags.DryRun {
@@ -177,11 +198,14 @@ func Execute(args []string) error {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" || action == "responsebody" {
+	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" || action == "responsebody" || action == "flow_save" || action == "flow_run" {
 		if flags.Timeout > 0 {
 			command["timeout"] = flags.Timeout
 		}
 		if value, ok := command["timeout"].(float64); ok {
+			timeout = time.Duration(value)*time.Millisecond + 2*time.Second
+		}
+		if value, ok := command["timeout"].(uint64); ok {
 			timeout = time.Duration(value)*time.Millisecond + 2*time.Second
 		}
 		if value, ok := command["timeout"].(int); ok {
@@ -210,6 +234,32 @@ func Execute(args []string) error {
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
 		}
 		return fmt.Errorf("invalid response from daemon: %w", err)
+	}
+
+	if command["action"] == "batch" && resp.IsSuccess() {
+		results, _ := resp.Data.([]interface{})
+		failed := false
+		for _, value := range results {
+			item, _ := value.(map[string]interface{})
+			success, _ := item["success"].(bool)
+			failed = failed || !success
+			if !flags.JSONOutput {
+				if success {
+					fmt.Println(FormatResponse(Response{OK: true, Data: item["result"]}, flags))
+				} else {
+					fmt.Fprintln(os.Stderr, "Error:", item["error"])
+				}
+			}
+		}
+		if flags.JSONOutput {
+			if err := json.NewEncoder(os.Stdout).Encode(results); err != nil {
+				return err
+			}
+		}
+		if failed {
+			return silentExit(ExitInternal)
+		}
+		return nil
 	}
 
 	if !resp.IsSuccess() {
@@ -272,8 +322,13 @@ func executeSpecialCommand(command map[string]interface{}, flags GlobalFlags) (b
 	}
 
 	switch action {
+	case "close_all":
+		return true, closeAllSessions(flags)
 	case "session_list":
 		return true, handleSessionList(flags)
+	case "session_info":
+		printSpecialResponse(flags, map[string]interface{}{"session": flags.Session})
+		return true, nil
 	case "daemon_start":
 		return true, handleDaemonStart(flags)
 	case "daemon_stop":
@@ -320,6 +375,9 @@ func applyGlobalCommandFlags(command map[string]interface{}, flags GlobalFlags) 
 			options["name"] = key
 		}
 		command["restore"] = options
+	}
+	if flags.CaptureFlow {
+		command["captureFlow"] = true
 	}
 	if flags.Relaunch {
 		command["relaunch"] = true
@@ -407,6 +465,46 @@ func handleInstall(args []string) error {
 		return err
 	}
 	fmt.Printf("Installed complete release %s at %s. Command: %s\n", Version, GetAppDir(), filepath.Join(GetAppDir(), "bin", update.BinaryName()))
+	return nil
+}
+
+func closeAllSessions(flags GlobalFlags) error {
+	var closed []string
+	entries, err := os.ReadDir(GetSocketDir())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		session, ok := strings.CutSuffix(entry.Name(), ".pid")
+		if !ok || !IsDaemonRunning(session) {
+			continue
+		}
+		if !flags.DryRun {
+			payload, err := json.Marshal(map[string]string{"id": generateID(), "action": "close"})
+			if err != nil {
+				return err
+			}
+			raw, err := SendCommand(session, payload, defaultTimeout)
+			if err != nil {
+				return fmt.Errorf("close session %s: %w", session, err)
+			}
+			var result Response
+			if err := json.Unmarshal(raw, &result); err != nil {
+				return fmt.Errorf("read close response for %s: %w", session, err)
+			}
+			if !result.IsSuccess() {
+				return fmt.Errorf("close session %s: %s", session, result.Error)
+			}
+			if err := cleanupTailgateAfterClose(session); err != nil {
+				return err
+			}
+		}
+		closed = append(closed, session)
+	}
+	if closed == nil {
+		closed = []string{}
+	}
+	printSpecialResponse(flags, map[string]interface{}{"sessions": closed, "dryRun": flags.DryRun})
 	return nil
 }
 

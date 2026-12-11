@@ -287,10 +287,10 @@ export class StreamServer {
 
   // ── Screencast ─────────────────────────────────────────────────────────────
 
-  async startScreencast(): Promise<void> {
+  async startScreencast(options?: Parameters<BrowserManager['startScreencast']>[2]): Promise<void> {
     const operation = this.screencastOperations.then(async () => {
       if (this.screencasting || this.stopping) return;
-      await this.browser.startScreencast(data => this.broadcastFrame(data), url => this.broadcastUrl(url));
+      await this.browser.startScreencast(data => this.broadcastFrame(data), url => this.broadcastUrl(url), options);
       this.screencasting = true;
     });
     this.screencastOperations = operation.catch(() => {});

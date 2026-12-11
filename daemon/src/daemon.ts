@@ -9,7 +9,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
-import { parseCommand, serializeResponse, errorResponse } from './protocol.js';
+import { parseCommand, serializeResponse, successResponse, errorResponse } from './protocol.js';
+import { observeFlow } from './flows.js';
 import { saveAutomaticRestore } from './automatic-restore.js';
 import { executeCommand } from './actions.js';
 import { BrowserManager } from './browser.js';
@@ -164,6 +165,7 @@ function looksLikeHTTP(data: Buffer): boolean {
 
 const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status',
   'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop',
+  'flow_list', 'flow_steps', 'flow_save', 'session_info', 'stream_enable', 'stream_disable', 'stream_status', 'webmcp_cancel', 'webmcp_result',
   'auth_save', 'auth_list', 'auth_show', 'auth_delete', 'credentials_set', 'credentials_get', 'credentials_list', 'credentials_delete']);
 
 // ---------------------------------------------------------------------------
@@ -225,8 +227,12 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
 
   // Create browser manager
   const browserManager = new BrowserManager();
-  const streamServer = new StreamServer(browserManager, 0);
-  const streamPort = await streamServer.start();
+  let streamServer: StreamServer | null = new StreamServer(browserManager, 0);
+  let streamPort: number | null = await streamServer.start();
+  let explicitStream = false;
+  let streamOperation = Promise.resolve();
+  const streamStatus = () => ({ enabled: streamServer !== null, port: streamPort,
+    connected: browserManager.isLaunched(), screencasting: browserManager.isScreencasting() });
   fs.writeFileSync(getStreamPortFile(session), String(streamPort), 'utf-8');
 
   // Create TCP/Unix server
@@ -292,7 +298,58 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         // (executeCommand handles this internally)
 
         try {
-          const result = await executeCommand(browserManager, command);
+          let result;
+          if (command.dryRun) result = await executeCommand(browserManager, command);
+          else if (command.action === 'session_info') {
+            result = successResponse(command.id, { session });
+          } else if (['stream_enable', 'stream_disable', 'stream_status', 'screencast_start', 'screencast_stop'].includes(command.action)) {
+            const operation = streamOperation.then(async () => {
+              switch (command.action) {
+                case 'stream_enable': {
+                  if (explicitStream && streamServer) throw new Error('Streaming is already enabled for this session');
+                  if (!streamServer || (command.port && command.port !== streamPort)) {
+                    const candidate = new StreamServer(browserManager, command.port ?? 0);
+                    const port = await candidate.start();
+                    try {
+                      await streamServer?.stop();
+                      fs.writeFileSync(getStreamPortFile(session), String(port), 'utf-8');
+                    } catch (error) {
+                      await candidate.stop().catch(() => {});
+                      throw error;
+                    }
+                    streamServer = candidate;
+                    streamPort = port;
+                  }
+                  explicitStream = true;
+                  return streamStatus();
+                }
+                case 'stream_disable':
+                  if (!streamServer) throw new Error('Streaming is not enabled for this session');
+                  await streamServer.stop();
+                  streamServer = null;
+                  streamPort = null;
+                  fs.rmSync(getStreamPortFile(session), { force: true });
+                  return { disabled: true };
+                case 'screencast_start': {
+                  if (browserManager.isScreencasting()) throw new Error('Screencast already active');
+                  const { format, quality, maxWidth, maxHeight } = command;
+                  const options = { ...(format && { format }), ...(quality !== undefined && { quality }),
+                    ...(maxWidth && { maxWidth }), ...(maxHeight && { maxHeight }) };
+                  if (streamServer) await streamServer.startScreencast(options);
+                  else await browserManager.startScreencast(() => {}, undefined, options);
+                  return { screencasting: true };
+                }
+                case 'screencast_stop':
+                  if (streamServer) await streamServer.stopScreencast();
+                  await browserManager.stopScreencast();
+                  return { screencasting: false };
+                default:
+                  return streamStatus();
+              }
+            });
+            streamOperation = operation.then(() => {}, () => {});
+            result = successResponse(command.id, await operation);
+          } else result = await observeFlow(browserManager, command, () => executeCommand(browserManager, command));
           const resp = serializeResponse(result);
 
           // For close action: send response, then shut down
@@ -365,14 +422,14 @@ let shutdownInProgress = false;
 async function gracefulShutdown(
   server: net.Server,
   browserManager: BrowserManager,
-  streamServer: StreamServer,
+  streamServer: StreamServer | null,
   session: string,
 ): Promise<void> {
   if (shutdownInProgress) return;
   shutdownInProgress = true;
 
   try {
-    try { await streamServer.stop(); } catch (error) {
+    try { await streamServer?.stop(); } catch (error) {
       console.error('[cloak-agent] stream shutdown failed:', error);
     }
 

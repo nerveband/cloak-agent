@@ -5,7 +5,7 @@ tags: [browser, parity, release]
 status: active
 ---
 
-The scope is agent-browser v0.45.0's Chromium CLI. Separate engines, browser attachment, MCP distribution, and the dashboard are outside the agreed scope. The upstream native action inventory has 151 identifiers. Exact overlap grew from 86 to 99. Some names describe an existing command or a protocol-only operation. Command strings, flags, output, and failure behavior still need separate comparisons. [Upstream action inventory](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/cli/src/native/parity_tests.rs)
+The scope is agent-browser v0.45.0's Chromium CLI. Separate engines, browser attachment, MCP distribution, and the dashboard are outside the agreed scope. The upstream native action inventory has 151 identifiers. The audit found schemas for 150 of the 151 identifiers. The remaining identifier, device_list, lists Xcode simulators and belongs to the excluded iOS backend. The inventory omits some newer experimental commands and cannot establish output compatibility by itself. [Upstream action inventory](https://github.com/vercel-labs/agent-browser/blob/v0.45.0/cli/src/native/parity_tests.rs)
 
 This pass adds frame-aware semantic and positional locators, text extraction, touch taps, multi-option select by label or value, tab list and numeric close, link destinations on snapshots, and literal option-looking values after the argument marker. State files support named save and load, inventory, rename, count summaries, age-based cleanup, and deletion. State summaries omit cookie and storage values. HAR capture supports all, text, and no response bodies, with private exports and retry after a failed output write.
 
@@ -15,7 +15,7 @@ This pass adds frame-aware semantic and positional locators, text extraction, to
 | Tabs and browser settings | Background modes, isolated windows, clipboard, permissions, and settings across relaunch implemented and verified. The upstream headless clipboard difference is recorded below. |
 | Sessions and storage | Automatic restore, portable sessionStorage, encrypted state, cookie import, and named login passed the loopback comparison. |
 | Network and debugging | CORS route fulfillment, response bodies, React diagnostics, vitals, and accessibility audits implemented and checked. |
-| Command contract | Compare the remaining flags, output fields, error behavior, and protocol aliases |
+| Command contract | Added native protocol aliases, batch, streaming controls, saved flows, recording options, and WebMCP invocation controls. Verified gaps are below. |
 
 The official agent-browser binary and the cloak-agent checkout both passed a loopback fixture for positional and placeholder locators, multi-select by label, and HAR text capture. The cloak-agent fixture also saved, listed, summarized, and renamed named state, then replayed its cookie after restarting Chrome and the daemon.
 
@@ -28,6 +28,8 @@ Both CLIs passed the loopback freeze and thaw workflow, isolated cookie storage 
 Both binaries passed encrypted state replay and named login against the same fixture. Cloak-agent uses the upstream encrypted state format and accepts named credential passwords through standard input. The daemon tests cover portable sessionStorage, encrypted state, cookie import, and the same-origin restriction on automated login.
 
 Both CLIs passed the same loopback fixture for CORS preflight and response fulfillment, React tree/inspect/render/Suspense, Web Vitals, and WCAG audits. The daemon tests separately checked body retrieval, request clearing, and an isolated cross-origin iframe audit. Cloak-agent uses axe-core 4.14.1. The reference embeds 4.12.1, so individual rules may differ.
+
+The paired command fixture verified base64 and standard-input evaluation, indexed batch results, default screenshot files, saved fetch replay, and recording with a contact sheet. Daemon regressions also exercised native input, init-script removal, retained time zone, CDP object handles, batch errors, and the saved-flow write gate. Saved flows currently replay captured same-origin fetch/XHR requests through the browser context. The reference can also try direct and UI-command replay and performs more response-shape validation. DevTools uses Chromium’s headed DevTools window instead of the reference’s inspection server. Cloak-agent retains its structured error and exit-code contract and accepts credential passwords through standard input. These differences prevent a claim of full command-contract equivalence.
 
 ## Reusable Lessons
 

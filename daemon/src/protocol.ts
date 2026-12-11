@@ -7,6 +7,7 @@ const base = {
   id: z.string(),
   dryRun: z.boolean().optional(),
   relaunch: z.boolean().optional(),
+  captureFlow: z.boolean().optional(),
   restore: z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(), save: z.enum(['auto', 'always', 'never']).optional(),
     checkURL: z.string().optional(), checkText: z.string().optional(), checkFunction: z.string().optional() }).optional(),
 };
@@ -180,7 +181,8 @@ const pdf = z.object({
 const evaluate = z.object({
   ...base,
   action: z.literal('evaluate'),
-  expression: z.string(),
+  expression: z.string().optional(),
+  script: z.string().optional(),
 });
 const read = z.object({ ...base, action: z.literal('read'), url: z.string().optional() });
 
@@ -191,7 +193,7 @@ const cdp = z.object({
   params: looseRecord.optional(),
 });
 
-const webmcp_list = z.object({ ...base, action: z.literal('webmcp_list'), frame: z.string().optional(), timeout: z.number().int().min(1).max(60000).optional() });
+const webmcp_list = z.object({ ...base, action: z.literal('webmcp_list'), tool: z.string().optional(), frameId: z.string().optional(), frame: z.string().optional(), timeout: z.number().int().min(1).max(60000).optional() });
 const webmcp_call = z.object({ ...base, action: z.literal('webmcp_call'), name: z.string().min(1).max(256), arguments: looseRecord.optional(), frame: z.string().optional(), timeout: z.number().int().min(1).max(60000).optional() });
 
 // --- Wait ---
@@ -321,8 +323,10 @@ const highlight = z.object({ ...base, action: z.literal('highlight'), selector: 
 const trace_start = z.object({ ...base, action: z.literal('trace_start'), path: z.string().optional(), screenshots: z.boolean().optional(), snapshots: z.boolean().optional() });
 const trace_stop = z.object({ ...base, action: z.literal('trace_stop'), path: z.string().optional() });
 const recordingFps = z.number().int().min(1).max(60).optional();
-const recording_start = z.object({ ...base, action: z.literal('recording_start'), path: z.string().min(1), fps: recordingFps });
-const recording_restart = z.object({ ...base, action: z.literal('recording_restart'), path: z.string().min(1), fps: recordingFps });
+const recordingOptions = { url: z.string().optional(), cursor: z.boolean().optional(),
+  contactSheet: z.boolean().optional(), contactSheetThreshold: z.number().min(0).max(1).optional() };
+const recording_start = z.object({ ...base, action: z.literal('recording_start'), path: z.string().min(1), fps: recordingFps, ...recordingOptions });
+const recording_restart = z.object({ ...base, action: z.literal('recording_restart'), path: z.string().min(1), fps: recordingFps, ...recordingOptions });
 const recording_stop = z.object({ ...base, action: z.literal('recording_stop') });
 const profiler_start = z.object({ ...base, action: z.literal('profiler_start') });
 const profiler_stop = z.object({ ...base, action: z.literal('profiler_stop'), path: z.string().optional() });
@@ -359,7 +363,90 @@ const profile_list = z.object({ ...base, action: z.literal('profile_list') });
 // ---------------------------------------------------------------------------
 // Discriminated union of ALL commands
 // ---------------------------------------------------------------------------
+const mouseType = z.enum(['mouseMoved', 'mousePressed', 'mouseReleased', 'mouseWheel']);
+const keyType = z.enum(['keyDown', 'keyUp', 'rawKeyDown', 'char']);
+const rawMouse = {
+  x: z.number().optional(), y: z.number().optional(), button: z.enum(['none', 'left', 'right', 'middle', 'back', 'forward']).optional(),
+  buttons: z.int().min(0).max(31).optional(), clickCount: z.int().nonnegative().optional(),
+  deltaX: z.number().optional(), deltaY: z.number().optional(), modifiers: z.int().min(0).max(15).optional(),
+};
+const rawKeyboard = {
+  text: z.string().optional(), key: z.string().optional(), code: z.string().optional(),
+  modifiers: z.int().min(0).max(15).optional(), windowsVirtualKeyCode: z.int().optional(),
+  nativeVirtualKeyCode: z.int().optional(), unmodifiedText: z.string().optional(),
+  autoRepeat: z.boolean().optional(), isKeypad: z.boolean().optional(), location: z.int().optional(),
+};
+
+const content = z.object({ ...base, action: z.literal('content') });
+const setcontent = z.object({ ...base, action: z.literal('setcontent'), html: z.string() });
+const clear = z.object({ ...base, action: z.literal('clear'), selector: z.string() });
+const selectall = z.object({ ...base, action: z.literal('selectall'), selector: z.string() });
+const innertext = z.object({ ...base, action: z.literal('innertext'), selector: z.string() });
+const dispatch = z.object({ ...base, action: z.literal('dispatch'), selector: z.string(), event: z.string().optional(), eventType: z.string().optional(), eventInit: looseRecord.optional() });
+const setvalue = z.object({ ...base, action: z.literal('setvalue'), selector: z.string(), value: z.string() });
+const bringtofront = z.object({ ...base, action: z.literal('bringtofront') });
+const mainframe = z.object({ ...base, action: z.literal('mainframe') });
+const find = z.object({ ...base, action: z.literal('find'), selector: z.string() });
+const addscript = z.object({ ...base, action: z.literal('addscript'), content: z.string().optional(), source: z.string().optional(), script: z.string().optional(), url: z.string().optional() });
+const addstyle = z.object({ ...base, action: z.literal('addstyle'), content: z.string().optional(), css: z.string().optional(), url: z.string().optional() });
+const addinitscript = z.object({ ...base, action: z.literal('addinitscript'), script: z.string().optional(), source: z.string().optional(), content: z.string().optional() });
+const removeinitscript = z.object({ ...base, action: z.literal('removeinitscript'), identifier: z.string() });
+const evalhandle = z.object({ ...base, action: z.literal('evalhandle'), script: z.string() });
+const expose = z.object({ ...base, action: z.literal('expose'), name: z.string() });
+const pause = z.object({ ...base, action: z.literal('pause') });
+const inspect = z.object({ ...base, action: z.literal('inspect') });
+const timezone = z.object({ ...base, action: z.literal('timezone'), timezoneId: z.string().optional(), timezone: z.string().optional() });
+const locale = z.object({ ...base, action: z.literal('locale'), locale: z.string() });
+const user_agent = z.object({ ...base, action: z.literal('user_agent'), userAgent: z.string() });
+const useragent = z.object({ ...base, action: z.literal('useragent'), userAgent: z.string() });
+const inserttext = z.object({ ...base, action: z.literal('inserttext'), text: z.string() });
+const set_media = z.object({ ...base, action: z.literal('set_media'), ...emulatemedia.omit({action: true}).shape });
+const multiselect = z.object({ ...base, action: z.literal('multiselect'), selector: z.string(), values: z.array(z.string()) });
+const video_start = z.object({ ...base, action: z.literal('video_start'), ...recording_start.omit({action: true}).shape });
+const video_stop = z.object({ ...base, action: z.literal('video_stop') });
+const keyboard = z.object({ ...base, action: z.literal('keyboard'), ...rawKeyboard, eventType: keyType.optional(), subaction: z.enum(['type', 'insertText']).optional() });
+const mouse = z.object({ ...base, action: z.literal('mouse'), ...rawMouse, eventType: mouseType.optional() });
+const input_keyboard = z.object({ ...base, action: z.literal('input_keyboard'), ...rawKeyboard, type: keyType.optional() });
+const input_mouse = z.object({ ...base, action: z.literal('input_mouse'), ...rawMouse, type: mouseType.optional() });
+const input_touch = z.object({ ...base, action: z.literal('input_touch'), type: z.enum(['touchStart', 'touchMove', 'touchEnd', 'touchCancel']).optional(), touchPoints: z.array(looseRecord).optional() });
+const swipe = z.object({ ...base, action: z.literal('swipe'), direction: z.enum(['up', 'down', 'left', 'right']).optional(), startX: z.number().optional(), startY: z.number().optional(), endX: z.number().optional(), endY: z.number().optional(), distance: z.number().positive().optional() });
+const screencast_start = z.object({ ...base, action: z.literal('screencast_start'), format: z.enum(['jpeg', 'png']).optional(), quality: z.int().min(0).max(100).optional(), maxWidth: z.int().positive().optional(), maxHeight: z.int().positive().optional() });
+const screencast_stop = z.object({ ...base, action: z.literal('screencast_stop') });
+const session_info = z.object({ ...base, action: z.literal('session_info') });
+const stream_enable = z.object({ ...base, action: z.literal('stream_enable'), port: z.int().min(0).max(65535).optional() });
+const stream_disable = z.object({ ...base, action: z.literal('stream_disable') });
+const stream_status = z.object({ ...base, action: z.literal('stream_status') });
+const webmcp_invoke = z.object({ ...base, action: z.literal('webmcp_invoke'), ...webmcp_call.omit({ action: true, name: true }).shape, name: z.string().optional(), tool: z.string().optional(), args: looseRecord.optional(), params: looseRecord.optional(), frameId: z.string().optional(), detach: z.boolean().optional() });
+const webmcp_result = z.object({ ...base, action: z.literal('webmcp_result'), invocationId: z.string(), timeout: z.number().positive().optional() });
+const webmcp_cancel = z.object({ ...base, action: z.literal('webmcp_cancel'), invocationId: z.string() });
+
+const confirm = z.object({ ...base, action: z.literal('confirm'), confirmationId: z.string() });
+const deny = z.object({ ...base, action: z.literal('deny'), confirmationId: z.string() });
+const flow_steps = z.object({ ...base, action: z.literal('flow_steps') });
+const flow_list = z.object({ ...base, action: z.literal('flow_list'), origin: z.string().optional() });
+const flowName = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
+const flowParams = z.record(z.string(), z.string()).optional();
+const flow_save = z.object({ ...base, action: z.literal('flow_save'), name: flowName, from: z.int().nonnegative().optional(),
+  to: z.int().nonnegative().optional(), description: z.string().optional(), output: z.string().optional(),
+  params: flowParams, timeout: z.int().positive().optional() });
+const flow_run = z.object({ ...base, action: z.literal('flow_run'), name: flowName, params: flowParams,
+  origin: z.string().optional(), allowWrite: z.string().optional(), where: flowParams,
+  fields: z.string().optional(), limit: z.int().nonnegative().optional(), timeout: z.int().positive().optional() });
+const batch = z.object({ ...base, action: z.literal('batch'),
+  commands: z.array(z.object({ args: z.array(z.string()).nullable(), command: looseRecord.optional(), error: z.string().optional() })).min(1).max(256),
+  bail: z.boolean().optional(), omitCommand: z.boolean().optional(),
+});
+
 const allSchemas = [
+  batch, confirm, deny, flow_steps, flow_list, flow_save, flow_run,
+  content, setcontent, clear, selectall, innertext, dispatch,
+  setvalue, bringtofront, mainframe, find, addscript, addstyle,
+  addinitscript, removeinitscript, evalhandle, expose, pause, inspect,
+  timezone, locale, user_agent, useragent, inserttext, set_media,
+  multiselect, video_start, video_stop, keyboard, mouse, input_keyboard,
+  input_mouse, input_touch, swipe, screencast_start, screencast_stop, session_info,
+  stream_enable, stream_disable, stream_status, webmcp_invoke, webmcp_result, webmcp_cancel,
+
   // Core navigation
   launch, navigate, back, forward, reload, pushstate, close, url, title,
   // Interactions

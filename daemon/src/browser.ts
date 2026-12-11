@@ -1,6 +1,6 @@
 // BrowserManager — lifecycle, snapshots, tabs, and state for CloakBrowser + Playwright.
 
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Disposable } from 'playwright-core';
 import { launchContext, launchPersistentContext } from 'cloakbrowser';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
 import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
@@ -14,6 +14,7 @@ import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
 import {
   RecordingManager,
   type RecordingResult,
+  type RecordingOptions,
   type RecordingStatus,
 } from './recording.js';
 
@@ -132,6 +133,10 @@ export class BrowserManager {
   private contextSettings: ContextSettings = {};
   private readonly permissions = new Map<string, Set<string>>();
   private readonly tabLifecycle = new TabLifecycle();
+  private readonly pageSessions = new WeakMap<Page, Promise<CDPSession>>();
+  private readonly initScripts = new Map<string, { source: string; registrations: Map<BrowserContext, Disposable> }>();
+  private nextInitScriptId = 1;
+  private navigatorSettings: { timezone?: string; locale?: string; userAgent?: string } = {};
   private readonly pageEmulation = new WeakMap<Page, CDPSession>();
   private isolatedWindowOptions: Parameters<typeof launchContext>[0] | undefined;
   private streamUrl: string | null = null;
@@ -260,6 +265,7 @@ export class BrowserManager {
       }
 
       for (const context of this.contexts) {
+        await this.applyInitScripts(context);
         if (options.enable?.length) await installReactDevTools(context);
         context.on('page', (page) => this.registerPage(page));
         await this.applyContextPermissions(context);
@@ -338,6 +344,50 @@ export class BrowserManager {
     await this.tabLifecycle.initialize(page);
     if (this.viewportSettings) await this.applyViewport(page, this.viewportSettings);
     if (this.mediaEmulation) await page.emulateMedia(this.mediaEmulation);
+    await this.applyNavigatorSettings(page, this.navigatorSettings);
+  }
+
+  private async applyInitScripts(context: BrowserContext) {
+    for (const script of this.initScripts.values()) {
+      script.registrations.set(context, await context.addInitScript({ content: script.source }));
+    }
+  }
+
+  async registerInitScript(source: string) {
+    const identifier = `init-${this.nextInitScriptId++}`;
+    const registrations = new Map<BrowserContext, Disposable>();
+    try {
+      for (const context of this.contexts) registrations.set(context, await context.addInitScript({ content: source }));
+    } catch (error) {
+      await Promise.allSettled([...registrations.values()].map(script => script.dispose()));
+      throw error;
+    }
+    this.initScripts.set(identifier, { source, registrations });
+    return identifier;
+  }
+
+  async removeInitScript(identifier: string) {
+    const script = this.initScripts.get(identifier);
+    if (!script) throw new Error(`Unknown init script "${identifier}"`);
+    await Promise.all([...script.registrations.values()].map(registration => registration.dispose()));
+    this.initScripts.delete(identifier);
+  }
+
+  private async applyNavigatorSettings(page: Page, settings: typeof this.navigatorSettings) {
+    if (!Object.keys(settings).length) return;
+    const session = await this.pageCDP(page);
+    if (settings.timezone) await session.send('Emulation.setTimezoneOverride', { timezoneId: settings.timezone });
+    if (settings.locale) await session.send('Emulation.setLocaleOverride', { locale: settings.locale });
+    if (settings.userAgent || settings.locale) {
+      const userAgent = settings.userAgent ?? await page.evaluate(() => navigator.userAgent);
+      await session.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: settings.locale });
+    }
+  }
+
+  async setNavigatorSettings(settings: typeof this.navigatorSettings) {
+    const next = { ...this.navigatorSettings, ...settings };
+    await this.applyNavigatorSettings(this.getPage(), next);
+    this.navigatorSettings = next;
   }
 
   async setMediaEmulation(state: MediaEmulationState): Promise<void> {
@@ -548,6 +598,7 @@ export class BrowserManager {
     const context = await launchContext({ ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
       await this.applyContextPermissions(context);
+      await this.applyInitScripts(context);
       if (this.lastLaunchOptions?.enable?.length) await installReactDevTools(context);
       const page = await context.newPage();
       this.contexts.push(context);
@@ -701,11 +752,27 @@ export class BrowserManager {
     } finally { clearTimeout(timer); }
   }
 
+  private pageCDP(page: Page) {
+    const existing = this.pageSessions.get(page);
+    if (existing) return existing;
+    const session = page.context().newCDPSession(page);
+    this.pageSessions.set(page, session);
+    void session.catch(() => this.pageSessions.delete(page));
+    return session;
+  }
+
   async sendCDP(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    const session = await this.pageCDP(this.getPage());
+    return this.cdpDeadline(session.send(method as any, params as any));
+  }
+
+  async openDevTools() {
+    if (this.lastLaunchOptions?.headless !== false) throw new Error('Inspect requires a headed Chromium session.');
     const page = this.getPage();
-    const session = await page.context().newCDPSession(page);
-    try { return await this.cdpDeadline(session.send(method as any, params as any)); }
-    finally { await this.cdpDeadline(session.detach()).catch(() => {}); }
+    const session = await this.pageCDP(page);
+    const { targetInfo } = await session.send('Target.getTargetInfo');
+    const { targetId } = await session.send('Target.openDevTools', { targetId: targetInfo.targetId });
+    return { opened: true, targetId };
   }
 
   // ── Diagnostics ─────────────────────────────────────────────────────────
@@ -764,8 +831,8 @@ export class BrowserManager {
 
   // ── Recording ───────────────────────────────────────────────────────────
 
-  async startRecording(path: string, fps?: number): Promise<RecordingStatus> {
-    return this.recording.start(this.getPage(), path, fps);
+  async startRecording(path: string, fps?: number, options?: RecordingOptions): Promise<RecordingStatus> {
+    return this.recording.start(this.getPage(), path, fps, options);
   }
 
   async stopRecording(): Promise<RecordingResult> {
@@ -775,8 +842,9 @@ export class BrowserManager {
   async restartRecording(
     path: string,
     fps?: number,
+    options?: RecordingOptions,
   ): Promise<{ previousPath: string | null; status: RecordingStatus }> {
-    return this.recording.restart(this.getPage(), path, fps);
+    return this.recording.restart(this.getPage(), path, fps, options);
   }
 
   recordingStatus(): RecordingStatus {
@@ -785,7 +853,9 @@ export class BrowserManager {
 
   // ── CDP streaming / remote input ────────────────────────────────────────
 
-  async startScreencast(onFrame: (data: string) => void, onUrl?: (url: string) => void): Promise<void> {
+  isScreencasting(): boolean { return this.screencastSession !== null; }
+
+  async startScreencast(onFrame: (data: string) => void, onUrl?: (url: string) => void, options: { format?: 'jpeg' | 'png'; quality?: number; maxWidth?: number; maxHeight?: number } = {}): Promise<void> {
     if (this.screencastSession) return;
     const page = this.getPage();
     const session = await page.context().newCDPSession(page);
@@ -809,7 +879,7 @@ export class BrowserManager {
       this.screencastPage = page;
       await this.cdpDeadline(session.send('Page.startScreencast', {
         format: 'jpeg', quality: 60, maxWidth: page.viewportSize()?.width ?? 1920,
-        maxHeight: page.viewportSize()?.height ?? 947,
+        maxHeight: page.viewportSize()?.height ?? 947, ...options,
       }));
       publish(page.url());
     } catch (error) {
@@ -957,6 +1027,7 @@ export class BrowserManager {
     // Reset all state
     this.browser = null;
     this.contexts = [];
+    for (const script of this.initScripts.values()) script.registrations.clear();
     this.pages = [];
     this.activePageIndex = 0;
     this.invalidateSnapshotState();
@@ -978,6 +1049,8 @@ export class BrowserManager {
       this.viewportSettings = undefined;
       this.contextSettings = {};
       this.permissions.clear();
+      this.initScripts.clear();
+      this.navigatorSettings = {};
     }
     if (streamError) throw streamError;
   }

@@ -827,7 +827,7 @@ func TestParseRecordCommands(t *testing.T) {
 		{"record", "start"},
 		{"record", "start", "demo.webm", "--fps"},
 		{"record", "start", "demo.webm", "--fps", "fast"},
-		{"record", "start", "a.webm", "b.webm"},
+		{"record", "start", "a.webm", "https://example.test", "extra"},
 		{"record", "start", "demo.webm", "--container", "webm"},
 		{"record", "stop", "--fps", "30"},
 		{"record", "unknown"},
@@ -869,7 +869,7 @@ func TestLaunchDoesNotSilentlyDropFeatureFlags(t *testing.T) {
 }
 
 func TestWebMCPRejectsInvalidArguments(t *testing.T) {
-	for _, args := range [][]string{{"webmcp", "call"}, {"webmcp", "call", "tool", "[]"}, {"webmcp", "list", "extra"}} {
+	for _, args := range [][]string{{"webmcp", "call"}, {"webmcp", "call", "tool", "[]"}, {"webmcp", "list", "one", "extra"}} {
 		if _, err := ParseArgs(args); err == nil {
 			t.Fatalf("accepted invalid WebMCP request: %v", args)
 		}
@@ -1092,5 +1092,33 @@ func TestNetworkAndDebuggingArguments(t *testing.T) {
 		if _, err := ParseArgs(args); err == nil {
 			t.Errorf("expected validation error for %q", args)
 		}
+	}
+}
+
+func TestChromiumContractCommands(t *testing.T) {
+	cases := []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"open", "example.test"}, "url", "https://example.test"},
+		{[]string{"eval", "-b", "MSArIDI="}, "expression", "1 + 2"},
+		{[]string{"eval", "--stdin"}, "_scriptStdin", true},
+		{[]string{"mouse", "wheel", "2", "-3"}, "deltaX", -3},
+		{[]string{"session"}, "action", "session_info"},
+		{[]string{"webmcp", "invoke", "example", "--detach"}, "detach", true},
+		{[]string{"removeinitscript", "init-1"}, "identifier", "init-1"},
+		{[]string{"stream", "enable", "--port", "0"}, "port", 0},
+		{[]string{"batch", "--omit-command", `eval '1 + 2'`, `["get","title"]`}, "omitCommand", true},
+		{[]string{"flow", "run", "example", "--allow-write", "s2r1"}, "allowWrite", "s2r1"},
+	}
+	for _, item := range cases {
+		t.Run(strings.Join(item.args, " "), func(t *testing.T) {
+			command, err := ParseArgs(item.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, item.key, item.want)
+		})
 	}
 }
