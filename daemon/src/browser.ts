@@ -364,6 +364,11 @@ export class BrowserManager {
       if (page === this.pages[this.activePageIndex] && (frame === page.mainFrame() || frame === this.snapshotFrame)) {
         this.invalidateSnapshotState();
       }
+      // Chromium clears the media type when it replaces an about:blank document.
+      if (frame === page.mainFrame() && this.mediaEmulation?.media) {
+        const setup = this.pageSetup.get(page)?.then(() => page.emulateMedia(this.mediaEmulation ?? {}));
+        if (setup) this.trackPageSetup(page, setup);
+      }
     });
   }
 
@@ -524,13 +529,16 @@ export class BrowserManager {
       if (downloads.length === 32) downloads.shift();
       downloads.push(download);
     });
-    const setup = this.applyStoredPageState(page);
-    this.pageSetup.set(page, setup);
-    void setup.catch(error => {
-      this.pageErrors.push(`Page setup failed: ${error instanceof Error ? error.message : error}`);
-    });
+    this.trackPageSetup(page, this.applyStoredPageState(page));
     page.on('close', () => {
       if (this.snapshotPage === page) this.invalidateSnapshotState();
+    });
+  }
+
+  private trackPageSetup(page: Page, setup: Promise<void>) {
+    this.pageSetup.set(page, setup);
+    void setup.catch(error => {
+      if (!page.isClosed()) this.pageErrors.push(`Page setup failed: ${error instanceof Error ? error.message : error}`);
     });
   }
 
@@ -615,6 +623,7 @@ export class BrowserManager {
 
     if (url) {
       await page.goto(url);
+      await this.pageSetup.get(page);
     }
 
     return page;

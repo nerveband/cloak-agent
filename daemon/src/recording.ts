@@ -11,6 +11,7 @@ export const DEFAULT_FPS = 30;
 export const MAX_FPS = 60;
 export const MIN_FPS = 1;
 const TIMEOUT_MS = 5000;
+const ENCODER_FINALIZATION_MS = 20_000;
 const MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
 export interface RecordingOptions { cursor?: boolean; contactSheet?: boolean; contactSheetThreshold?: number }
@@ -85,11 +86,11 @@ export function ffmpegLaunchError(error: unknown): string {
 export function framesDue(elapsedMs: number, fps: number, written: number): number {
   return Math.max(0, Math.floor(elapsedMs * fps / 1000) - written);
 }
-async function bounded<T>(operation: Promise<T>, label: string): Promise<T> {
+async function bounded<T>(operation: Promise<T>, label: string, timeout = TIMEOUT_MS): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([operation, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out`)), TIMEOUT_MS);
+      timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeout);
     })]);
   } finally { clearTimeout(timer); }
 }
@@ -290,7 +291,8 @@ export class RecordingManager {
     try {
       await bounded(take.session.send('Page.stopScreencast'), 'CDP recording stop');
       take.encoder.stdin.end();
-      const exit = await bounded(take.exited, 'ffmpeg finalization');
+      // Let the encoder flush buffered full-size frames before committing the file.
+      const exit = await bounded(take.exited, 'ffmpeg finalization', ENCODER_FINALIZATION_MS);
       if (take.frames === 0) throw new Error('No frames captured');
       if (take.failure) throw take.failure;
       if (exit.code !== 0) throw new Error(`ffmpeg exited: ${exit.signal ?? exit.code}: ${ffmpegErrorTail(take.stderr)}`);
