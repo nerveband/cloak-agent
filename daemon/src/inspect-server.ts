@@ -1,64 +1,35 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer, get, type Server } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { CDPSession, Page } from 'playwright-core';
+import type { Browser, CDPSession, Page } from 'playwright-core';
 import { WebSocket, WebSocketServer } from 'ws';
 
 const loopback = '127.0.0.1';
 const devtoolsApp = '/devtools/devtools_app.html';
 
-interface AssetBrowser {
-  port: number;
-  stop(): Promise<void>;
-}
+const bundled = 'devtools://devtools/bundled/';
 
-async function stopAssets(child: ChildProcess, exited: Promise<void>, profile: string) {
-  if (child.pid && child.exitCode === null && child.signalCode === null) {
-    child.kill();
-    const timer = new AbortController();
-    await Promise.race([exited, sleep(2000, undefined, { signal: timer.signal }).catch(() => {})]);
-    timer.abort();
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL');
-      await exited;
-    }
-  }
-  await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
-}
-
-async function startAssets(executable: string, licenseKey?: string): Promise<AssetBrowser> {
-  const profile = await mkdtemp(join(tmpdir(), 'cloak-devtools-'));
-  // The inspected browser keeps its private pipe. This disposable profile only
-  // supplies the matching Chromium frontend, and never holds session state.
-  const child = spawn(executable, ['--headless', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', `--remote-debugging-address=${loopback}`, '--remote-debugging-port=0',
-    `--user-data-dir=${profile}`, 'about:blank'], {
-    stdio: 'ignore', windowsHide: true,
-    ...(licenseKey && { env: { ...process.env, CLOAKBROWSER_LICENSE_KEY: licenseKey } }),
-  });
-  let failure: Error | undefined;
-  const exited = new Promise<void>(resolve => {
-    child.once('exit', () => resolve());
-    child.once('error', error => { failure = error; resolve(); });
-  });
-  const stop = () => stopAssets(child, exited, profile);
+async function startAssets(browser: Browser) {
+  // Read the matching frontend through the existing private pipe, in a separate
+  // context with no session state. Free CloakBrowser licenses allow one process.
+  const context = await browser.newContext({ viewport: null });
   try {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
-      if (failure) throw failure;
-      if (child.exitCode !== null || child.signalCode !== null) break;
-      const active = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
-      const port = Number(active.split('\n')[0]);
-      if (Number.isInteger(port) && port > 0 && port <= 65535) return { port, stop };
-      await sleep(50);
-    }
-    throw new Error('Chromium did not start its bundled DevTools frontend');
+    const reader = await context.newPage();
+    await reader.goto(bundled + 'devtools_app.html', { waitUntil: 'domcontentloaded', timeout: 5000 });
+    return {
+      async read(path: string) {
+        const url = URL.parse(bundled + path);
+        if (!url?.href.startsWith(bundled)) return null;
+        return reader.evaluate(async asset => {
+          const response = await fetch(asset, { signal: AbortSignal.timeout(5000) });
+          if (!response.ok) return null;
+          return { type: response.headers.get('Content-Type'), body: new Uint8Array(await response.arrayBuffer()) };
+        }, url.href);
+      },
+      stop: () => context.close(),
+    };
   } catch (error) {
-    await stop();
+    await context.close().catch(() => {});
     throw error;
   }
 }
@@ -144,10 +115,10 @@ async function connectPage(socket: WebSocket, page: Page) {
 
 export class InspectServer {
   private constructor(readonly url: string, private readonly server: Server, private readonly sockets: WebSocketServer,
-    private readonly assets: AssetBrowser, private readonly page: Page, private readonly onPageClose: () => void) {}
+    private readonly assets: Awaited<ReturnType<typeof startAssets>>, private readonly page: Page, private readonly onPageClose: () => void) {}
 
-  static async start(page: Page, executable: string, licenseKey?: string): Promise<InspectServer> {
-    const assets = await startAssets(executable, licenseKey);
+  static async start(page: Page, browser: Browser): Promise<InspectServer> {
+    const assets = await startAssets(browser);
     let host: string;
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
     const server = createServer((request, response) => {
@@ -166,19 +137,13 @@ export class InspectServer {
         response.writeHead(404).end();
         return;
       }
-      const upstream = get({ hostname: loopback, port: assets.port, path, timeout: 5000 }, asset => {
-        response.writeHead(asset.statusCode ?? 502, {
-          'Content-Type': asset.headers['content-type'] ?? 'application/octet-stream',
+      void assets.read(path.slice('/devtools/'.length)).then(asset => {
+        if (!asset) { response.writeHead(404).end(); return; }
+        response.writeHead(200, {
+          'Content-Type': asset.type ?? 'application/octet-stream',
           'X-Content-Type-Options': 'nosniff',
-        });
-        asset.pipe(response);
-      });
-      upstream.on('timeout', () => upstream.destroy(new Error('DevTools asset timed out')));
-      upstream.on('error', () => {
-        if (response.headersSent) response.destroy();
-        else response.writeHead(502).end();
-      });
-      response.on('close', () => upstream.destroy());
+        }).end(asset.body);
+      }, () => response.writeHead(502).end());
     });
     server.on('upgrade', (request, socket, head) => {
       if (request.url !== '/ws' || request.headers.host !== host) {

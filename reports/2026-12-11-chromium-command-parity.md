@@ -30,7 +30,7 @@ Pro Chromium 158.0.8127.36.1 remains below the 159.0.8154.58 floor.
 
 The capture tests also verified actionable cursor refs, temporary overlay cleanup, PNG diff artifacts, and that URL comparison leaves the active tab on the second URL. Image baselines support PNG and JPEG, the two screenshot output formats. Cloak-agent retains its existing base64 response for unannotated captures without a path.
 
-Both CLIs passed the loopback freeze and thaw workflow, isolated cookie storage in a new window, and carried viewport scale, color scheme, and reduced motion across an explicit relaunch. Cloak-agent uses a separate sandboxed Chromium process for an isolated window so persistent profiles can open one without sharing storage. Cloak-agent also transferred fixture text through headless copy and paste. Upstream reported success for both clipboard commands but left the fixture input empty in that comparison.
+Both CLIs passed the loopback freeze and thaw workflow, isolated cookie storage in a new window, and carried viewport scale, color scheme, and reduced motion across an explicit relaunch. Cloak-agent also transferred fixture text through headless copy and paste. Upstream reported success for both clipboard commands but left the fixture input empty in that comparison.
 
 Both binaries passed encrypted state replay and named login against the same fixture. Cloak-agent uses the upstream encrypted state format and accepts named credential passwords through standard input. The daemon tests cover portable sessionStorage, encrypted state, cookie import, and the same-origin restriction on automated login.
 
@@ -111,6 +111,17 @@ does not establish a change to action latency.
 
 ## Release verification
 
+The CloakBrowser-only update replaces the earlier stock Chrome runtime with the
+sandboxed vendor build `158.0.8127.36.1`. A live stealth check returned 31
+passes, zero failures, and 25 informational rows. The proxy regression checks
+the network headers, page and frame identity, and a loopback UDP listener for
+STUN traffic. The Webshare account was outside this regression run.
+
+Isolated windows and the bundled DevTools reader now use separate browser
+contexts within one CloakBrowser process. This works with a single-session
+license and keeps window cookies separate. The DevTools loopback fixture
+verified frontend loading, page and worker inspection, and shutdown.
+
 The full build, Go suite, and daemon suite passed for source commit
 `11b51c9`. The daemon suite passed 155 tests across 20 files, with four
 platform and browser availability skips. A clean clone produced
@@ -123,7 +134,7 @@ inspection. The separate authenticated SOCKS5 and proxy-side DNS fixture also
 passed. The safety comparison explicitly terminated both fixture daemons and
 confirmed that domain restrictions and action confirmations survived the restart.
 
-The command on PATH now reports `0.6.0-SNAPSHOT-11b51c9`. The prior release,
+The preceding install on PATH reported `0.6.0-SNAPSHOT-11b51c9`. The prior release,
 `0.6.0-SNAPSHOT-a4e9245`, remains available for rollback. Both existing backup
 files matched their SHA-256 hashes after installation. The installed smoke
 opened example.com, produced an interactive snapshot, ran stealth status,

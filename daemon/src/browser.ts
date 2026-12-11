@@ -2,6 +2,7 @@
 
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Response as BrowserResponse, Disposable } from 'playwright-core';
 import type { LaunchContextOptions } from 'cloakbrowser';
+import { buildContextOptions, humanizeBrowser } from 'cloakbrowser';
 import { mkdir } from 'node:fs/promises';
 import { buildStealthArgs, ensureProfileDir, getDefaultFingerprintPlatform } from './stealth.js';
 import { fingerprintSeedArg, resolveCloakBrowser } from './browser-runtime.js';
@@ -154,7 +155,6 @@ export class BrowserManager {
   private navigatorSettings: { timezone?: string; locale?: string; userAgent?: string } = {};
   private readonly pageEmulation = new WeakMap<Page, CDPSession>();
   private isolatedWindowOptions: LaunchContextOptions | undefined;
-  private selectedExecutable?: string;
   private inspection?: InspectServer;
   private preparedProxy?: Awaited<ReturnType<typeof prepareProxy>>;
   private browserIdentity?: ReturnType<typeof resolveCloakBrowser>;
@@ -298,6 +298,8 @@ export class BrowserManager {
       this.isPersistentContext = !!userDataDir;
       const context = await openCloakContext(executablePath, baseOptions, userDataDir);
       this.contexts.push(context);
+      this.browser = context.browser();
+      if (this.browser) await humanizeBrowser(this.browser, baseOptions);
       if (domains) await this.restrictContext(context, domains);
       if (restrictPeers) await protectPeerConnections(context);
       const page = context.pages()[0] ?? await context.newPage();
@@ -315,7 +317,6 @@ export class BrowserManager {
       if (options.storageState) await loadBrowserState(this.getPage(), { path: options.storageState });
       const { storageState: _state, ...isolatedContextOptions } = contextOptions;
       this.isolatedWindowOptions = { ...baseOptions, contextOptions: isolatedContextOptions };
-      this.selectedExecutable = executablePath;
       this.browserIdentity = identity;
       this.peerConnectionsRestricted = restrictPeers;
       this.preparedProxy = preparedProxy;
@@ -345,6 +346,16 @@ export class BrowserManager {
   async enableReactDiagnostics() {
     await Promise.all(this.contexts.map(context => installReactDevTools(context)));
     if (this.lastLaunchOptions) this.lastLaunchOptions.enable = ['react-devtools'];
+  }
+
+  async setContent(html: string, frame = this.getFrame()) {
+    // Playwright's setContent waits for a console marker CloakBrowser suppresses.
+    await frame.evaluate(markup => {
+      document.open();
+      document.write(markup);
+      document.close();
+    }, html);
+    await frame.waitForFunction(() => document.readyState === 'complete');
   }
 
   // ── Page listeners ──────────────────────────────────────────────────────
@@ -672,9 +683,11 @@ export class BrowserManager {
   }
 
   async newWindow(viewport?: { width: number; height: number }) {
-    if (!this.isolatedWindowOptions || !this.selectedExecutable) throw new Error('No browser available. Call launch() first.');
+    if (!this.isolatedWindowOptions || !this.browser) throw new Error('No browser available. Call launch() first.');
     const options = this.isolatedWindowOptions;
-    const context = await openCloakContext(this.selectedExecutable, { ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
+    const context = await this.browser.newContext(buildContextOptions({
+      ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings },
+    }));
     try {
       if (this.allowedDomains) await this.restrictContext(context, this.allowedDomains);
       if (this.peerConnectionsRestricted) await protectPeerConnections(context);
@@ -854,10 +867,9 @@ export class BrowserManager {
   }
 
   async openDevTools(noOpen = false) {
-    const executable = this.selectedExecutable;
-    if (!executable) throw new Error('Browser not launched');
+    if (!this.browser) throw new Error('Browser not launched');
     await this.stopInspection();
-    const inspection = await InspectServer.start(this.getPage(), executable, this.lastLaunchOptions?.licenseKey);
+    const inspection = await InspectServer.start(this.getPage(), this.browser);
     this.inspection = inspection;
     if (!noOpen) showDevTools(inspection.url);
     return { opened: true, url: inspection.url };
@@ -1123,7 +1135,6 @@ export class BrowserManager {
     let proxyError: unknown;
     try { await this.preparedProxy?.close(); } catch (error) { proxyError = error; }
     this.preparedProxy = undefined;
-    this.selectedExecutable = undefined;
     this.browserIdentity = undefined;
     this.peerConnectionsRestricted = false;
     await this.preparedCATrust?.cleanup();

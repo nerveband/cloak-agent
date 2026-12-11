@@ -15,18 +15,19 @@ afterEach(async () => {
   for (const manager of managers.splice(0)) await manager.shutdown();
   for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true });
 });
-async function fixture() {
+async function fixture(seedScreenshot = false) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'cloak-rec-test-'));
   directories.push(directory);
   const handlers = new Map<string, (params: unknown) => void>();
+  const jpeg = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48', '-frames:v', '1', '-f', 'mjpeg', '-']).toString('base64');
   const session = {
     on(event: string, handler: (params: unknown) => void) { handlers.set(event, handler); },
-    async send() { return {}; }, async detach() {},
+    async send(method: string) { return seedScreenshot && method === 'Page.captureScreenshot' ? { data: jpeg } : {}; },
+    async detach() {},
   };
   const page = { context: () => ({ newCDPSession: async () => session as unknown as CDPSession }) } as unknown as Page;
-  const jpeg = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48', '-frames:v', '1', '-f', 'mjpeg', '-']);
   const manager = new RecordingManager(); managers.push(manager);
-  return { directory, page, manager, emit: () => handlers.get('Page.screencastFrame')!({ data: jpeg.toString('base64'), sessionId: 1 }) };
+  return { directory, page, manager, emit: () => handlers.get('Page.screencastFrame')!({ data: jpeg, sessionId: 1 }) };
 }
 
 describe('recording rate contract', () => {
@@ -43,8 +44,8 @@ describe('recording rate contract', () => {
 
 describe.skipIf(!available)('recording output transaction', () => {
   it('writes decodable video and reports file bytes, including held static frames', async () => {
-    const f = await fixture(); const output = path.join(f.directory, 'take.webm');
-    await f.manager.start(f.page, output, 30); f.emit(); await sleep(350);
+    const f = await fixture(true); const output = path.join(f.directory, 'take.webm');
+    await f.manager.start(f.page, output, 30); await sleep(350);
     const result = await f.manager.stop();
     expect(result.bytes).toBe((await stat(output)).size);
     const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'json', output], { encoding: 'utf8' }));

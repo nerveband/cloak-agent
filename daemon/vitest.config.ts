@@ -12,7 +12,8 @@ export default defineConfig({
     testTimeout: 30_000,
     projects: [
       { extends: true, test: { name: 'unit', include: ['tests/*.test.ts'], exclude: nativeTests } },
-      { extends: true, test: { name: 'browser', include: nativeTests } },
+      // A free CloakBrowser license allows one running Chromium process.
+      { extends: true, test: { name: 'browser', include: nativeTests, fileParallelism: false } },
     ],
   },
 });

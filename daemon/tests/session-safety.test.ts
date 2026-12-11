@@ -121,16 +121,16 @@ describe('session page safety', () => {
 
   it('finds and interacts with elements in the selected frame', async () => {
     const page = browser.getPage();
-    await page.setContent('<iframe id="inner"></iframe>');
+    await browser.setContent('<iframe id="inner"></iframe>');
     const frame = page.frames()[1];
-    await frame.setContent(`
+    await browser.setContent(`
       <label>Editable<input placeholder="Enter account"></label>
       <strong title="Marker">Title match</strong>
       <img alt="Preview">
       <p data-testid="confirmation">Confirmed</p>
       <p class="item">First</p><p class="item">Last</p>
       <select multiple><option value="a">Alpha</option><option value="b">Beta</option></select>
-      <button ontouchend="document.body.dataset.tapped='yes'">Tap</button>`);
+      <button ontouchend="document.body.dataset.tapped='yes'">Tap</button>`, frame);
     expect(await executeCommand(browser, { id: 'frame', action: 'frame', selector: '#inner' })).toMatchObject({ ok: true });
     expect(await executeCommand(browser, { id: 'fill', action: 'getbyplaceholder', placeholder: 'Enter account', subaction: 'fill', value: 'saved' })).toMatchObject({ ok: true });
     expect(await frame.locator('input').inputValue()).toBe('saved');
@@ -151,7 +151,7 @@ describe('session page safety', () => {
 
   it('includes absolute link destinations when requested in interactive snapshots', async () => {
     const page = browser.getPage();
-    await page.setContent('<a href="/detail">Details</a>');
+    await browser.setContent('<a href="/detail">Details</a>');
     expect((await browser.getSnapshot({ interactive: true })).tree).not.toContain('url=');
     const snapshot = await browser.getSnapshot({ interactive: true, urls: true });
     expect(snapshot.tree).toMatch(/ref=e[0-9]+, url=https:\/\/review\.invalid\/detail/);
@@ -160,7 +160,7 @@ describe('session page safety', () => {
 
   it('binds cursor hints to actionable refs and draws temporary screenshot annotations', async () => {
     const page = browser.getPage();
-    await page.setContent('<div style="cursor:pointer" onclick="this.dataset.hit=1">Custom control</div><button>Native</button>');
+    await browser.setContent('<div style="cursor:pointer" onclick="this.dataset.hit=1">Custom control</div><button>Native</button>');
     const { tree, refs } = await browser.getSnapshot({ interactive: true, cursor: true });
     expect(tree).toContain('clickable [cursor:pointer, onclick]');
     const ref = Object.keys(refs).find(ref => refs[ref].name === 'Custom control')!;
@@ -186,10 +186,10 @@ describe('session page safety', () => {
     try {
       const baseline = join(dir, 'before.png');
       const output = join(dir, 'diff.png');
-      await page.setContent('<body style="background:#fff"><button>Before</button></body>');
+      await browser.setContent('<body style="background:#fff"><button>Before</button></body>');
       expect(await executeCommand(browser, { id: 'snap', action: 'snapshot', interactive: true })).toMatchObject({ ok: true });
       await page.screenshot({ path: baseline });
-      await page.setContent('<body style="background:#000"><button>After</button></body>');
+      await browser.setContent('<body style="background:#000"><button>After</button></body>');
       const text = await executeCommand(browser, { id: 'diff', action: 'diff_snapshot' });
       expect(text, JSON.stringify(text)).toMatchObject({ ok: true, data: { changed: true, additions: 1, removals: 1 } });
       const image = await executeCommand(browser, { id: 'img', action: 'diff_screenshot', baseline, output });

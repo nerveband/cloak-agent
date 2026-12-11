@@ -58,15 +58,20 @@ describe('CloakBrowser launch contract', () => {
     }
   }, 40_000);
 
-  it('runs launch scripts before page JavaScript and in isolated windows', async () => {
+  it.each([false, true])('runs launch scripts in isolated windows with a persistent profile set to %s', async persistent => {
     const directory = await mkdtemp(join(tmpdir(), 'cloak-launch-script-'));
     try {
       const script = join(directory, 'init.js');
       await writeFile(script, 'globalThis.bootstrapValue = 17;');
       const url = 'data:text/html,<script>globalThis.firstValue = globalThis.bootstrapValue</script>';
-      expect(await launch({ url, initScripts: [script] })).toMatchObject({ ok: true });
+      expect(await launch({ url, initScripts: [script],
+        ...(persistent ? { userDataDir: join(directory, 'profile') } : {}),
+      })).toMatchObject({ ok: true });
       expect(await browser.getPage().evaluate('globalThis.firstValue')).toBe(17);
+      const original = browser.getContext();
       await browser.newWindow();
+      expect(browser.getContext()).not.toBe(original);
+      expect(browser.getContext().browser()).toBe(original.browser());
       await browser.getPage().goto(url);
       expect(await browser.getPage().evaluate('globalThis.firstValue')).toBe(17);
     } finally {

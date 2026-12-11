@@ -22,7 +22,7 @@ describe('Chromium command aliases', () => {
   it('returns a compact text tree with stable and distinct refs', async () => {
     await browser.launch();
     const page = browser.getPage();
-    await page.setContent(`<div id="scope"><button aria-label='Say "hi"'>One</button>
+    await browser.setContent(`<div id="scope"><button aria-label='Say "hi"'>One</button>
       <button aria-label='Say "hi"'>Two</button><button aria-label="Other">Three</button>
       <button id="unnamed"></button></div>`);
     const opts = { action: 'snapshot', interactive: true, textOnly: true, selector: '#scope' };

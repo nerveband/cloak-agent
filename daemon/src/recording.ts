@@ -72,7 +72,8 @@ export function buildFfmpegArgs(path: string, fps: number): string[] {
   const args = ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg',
     '-framerate', String(fps), '-i', 'pipe:0', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'];
   if (outputExtension(path) === 'webm') {
-    args.push('-c:v', 'libvpx', '-crf', '30', '-b:v', `${Math.max(1000, Math.floor(1000 * fps / 30))}k`);
+    args.push('-c:v', 'libvpx', '-deadline', 'realtime', '-cpu-used', '4', '-crf', '30',
+      '-b:v', `${Math.max(1000, Math.floor(1000 * fps / 30))}k`);
   } else {
     args.push('-c:v', 'libx264', '-preset', 'ultrafast');
   }
@@ -224,14 +225,17 @@ export class RecordingManager {
         encoder.once('spawn', resolve);
         encoder.once('error', reject);
       }), 'ffmpeg start');
-      session.on('Page.screencastFrame', (event: { data: string; sessionId: number }) => {
-        void current.session.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => {});
+      const capture = (data: string) => {
         current.captured++;
-        if (event.data.length > MAX_BUFFER_BYTES * 4 / 3) {
+        if (data.length > MAX_BUFFER_BYTES * 4 / 3) {
           fail(new Error('Recording frame exceeds buffer limit'));
           return;
         }
-        current.frame = Buffer.from(event.data, 'base64');
+        current.frame = Buffer.from(data, 'base64');
+      };
+      session.on('Page.screencastFrame', (event: { data: string; sessionId: number }) => {
+        void current.session.send('Page.screencastFrameAck', { sessionId: event.sessionId }).catch(() => {});
+        capture(event.data);
       });
       if (options.cursor) {
         current.cursorKey = `__cloak_record_cursor_${current.epoch}`;
@@ -239,6 +243,13 @@ export class RecordingManager {
         await page.evaluate(installCursor, current.cursorKey);
       }
       await bounded(session.send('Page.startScreencast', { format: 'jpeg', quality: 80, everyNthFrame: 1 }), 'CDP recording start');
+      if (!current.frame) {
+        // CloakBrowser may wait for a repaint before emitting a screencast frame.
+        const { data } = await bounded(session.send('Page.captureScreenshot', {
+          format: 'jpeg', quality: 80, captureBeyondViewport: false,
+        }), 'Initial recording frame');
+        if (data && !current.frame) capture(data);
+      }
       if (current.failure) throw current.failure;
       current.epoch = Date.now();
       current.started = performance.now();
@@ -291,9 +302,10 @@ export class RecordingManager {
     try {
       await bounded(take.session.send('Page.stopScreencast'), 'CDP recording stop');
       take.encoder.stdin.end();
+      if (take.failure) throw take.failure;
+      if (take.frames === 0) throw new Error('No frames captured');
       // Let the encoder flush buffered full-size frames before committing the file.
       const exit = await bounded(take.exited, 'ffmpeg finalization', ENCODER_FINALIZATION_MS);
-      if (take.frames === 0) throw new Error('No frames captured');
       if (take.failure) throw take.failure;
       if (exit.code !== 0) throw new Error(`ffmpeg exited: ${exit.signal ?? exit.code}: ${ffmpegErrorTail(take.stderr)}`);
       const { size } = await stat(take.destination.temporary);

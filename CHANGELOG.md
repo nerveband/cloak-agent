@@ -6,6 +6,9 @@
   Use the vendor's 158.0.8127.36.1 release as the supported baseline.
 - Enforce proxy-safe WebRTC settings, disable page peer connections on proxied
   sessions, and remove HeadlessChrome markers from headless UA overrides.
+- Run isolated windows and bundled DevTools in separate contexts within one
+  CloakBrowser process. Restore HTML replacement and WebM recording on the
+  licensed runtime.
 
 - Add namespace isolation, domain allowlists, action policies and confirmations,
   and browser output boundaries and limits. Recover safety settings after a

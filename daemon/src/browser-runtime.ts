@@ -44,7 +44,7 @@ export function parseChromiumVersion(text: string): string | null {
   return /\b\d+\.\d+\.\d+\.\d+(?:\.\d+)?\b/.exec(text)?.[0] ?? null;
 }
 
-/** Negative when a < b, zero when equal, positive when a > b (first four parts). */
+/** Compare Chromium versions including the optional CloakBrowser build revision. */
 export function compareChromiumVersions(a: string, b: string): number {
   const left = a.split('.').map(Number);
   const right = b.split('.').map(Number);

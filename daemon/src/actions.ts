@@ -690,7 +690,7 @@ export async function executeCommand(
 
       case 'setcontent':
         if (command.dryRun) return dryRun(id, 'Replace document HTML');
-        await browser.getFrame().setContent(command.html);
+        await browser.setContent(command.html);
         browser.invalidateSnapshotState();
         return successResponse(id, { set: true });
 
