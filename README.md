@@ -295,6 +295,19 @@ response bodies or `--content all` to include binary bodies. HAR files can
 contain request headers and authentication data. On Unix, exported files are
 readable and writable by the owner only.
 
+### Saved flows
+
+Run `cloak-agent open https://example.com --capture flow`, perform the task, and use
+`cloak-agent flow steps` to find the recorded range. Save it with `cloak-agent flow save NAME`
+and run it again with `cloak-agent flow run NAME`. Each successful save advances the default
+recording range. Use `--from` and `--to` to save an explicit range.
+
+Flow runs report the tier that produced each response: direct HTTP, in-page fetch, or
+replay of recorded UI actions for a read-only flow. The JSON `steps` field shows prior
+attempts. Recorded JSON shapes detect missing fields and changed types. Use `--where`,
+`--fields`, and `--limit` to filter and project the returned records.
+Recorded writes require explicit approval and are sent at most once per run.
+
 ### Save and resume browser state
 
 ```bash

@@ -187,14 +187,19 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 		case "--no-ca-cert":
 			gf.CACert = ""
 			gf.ClearCACert = true
-		case "--fields":
-			if i+1 < len(args) {
-				gf.Fields = args[i+1]
-				i++
+		case "--fields", "--limit":
+			if len(rest) >= 2 && rest[0] == "flow" && rest[1] == "run" {
+				rest = append(rest, args[i])
+				if i+1 < len(args) {
+					i++
+					rest = append(rest, args[i])
+				}
+				continue
 			}
-		case "--limit":
 			if i+1 < len(args) {
-				if v, err := strconv.Atoi(args[i+1]); err == nil {
+				if args[i] == "--fields" {
+					gf.Fields = args[i+1]
+				} else if v, err := strconv.Atoi(args[i+1]); err == nil {
 					gf.Limit = v
 				}
 				i++

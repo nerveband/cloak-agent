@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
 import { parseCommand, serializeResponse, successResponse, errorResponse, type Command, type Response } from './protocol.js';
-import { observeFlow } from './flows.js';
+import { flowPolicyActions, getPendingFlowWrite, getSavedFlow, observeFlow } from './flows.js';
 import { saveAutomaticRestore } from './automatic-restore.js';
 import { executeCommand } from './actions.js';
 import { BrowserManager } from './browser.js';
@@ -255,6 +255,11 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
       needsRestrictedRelaunch = policy.configure(command.settings) && browserManager.isLaunched() || needsRestrictedRelaunch;
       const blocked = await policy.evaluate(command, approved);
       if (blocked) return blocked;
+      const savedFlow = policy.enabled && command.action === 'flow_run' && !command.dryRun ? await getSavedFlow(command.name) : undefined;
+      if (savedFlow) {
+        const blocked = await policy.evaluate(command, approved, flowPolicyActions(savedFlow.flow));
+        if (blocked) return blocked;
+      }
       if (policy.domains) {
         if (command.restore || ['cdp', 'inspect', 'state_load', 'addinitscript', 'addscript'].includes(command.action)) {
           throw new Error(`Allowed domains does not permit ${command.restore ? 'session restore' : command.action}.`);
@@ -269,6 +274,13 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
       if (!command.dryRun && (command.action === 'confirm' || command.action === 'deny')) {
         const result = await policy.resolve(command, dispatch);
         if (result) return result;
+        if (policy.enabled && command.action === 'confirm') {
+          const pending = getPendingFlowWrite(browserManager, command.confirmationId);
+          if (pending) {
+            const blocked = await policy.evaluate(pending.command, approved, flowPolicyActions(pending.flow));
+            if (blocked) return blocked;
+          }
+        }
       }
       if (!command.dryRun) {
         if (needsRestrictedRelaunch && browserManager.isLaunched()) {
@@ -335,7 +347,8 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         });
         streamOperation = operation.then(() => {}, () => {});
         result = successResponse(command.id, await operation);
-      } else result = await observeFlow(browserManager, command, () => executeCommand(browserManager, command, nested => dispatch(nested)));
+      } else result = await observeFlow(browserManager, command,
+        () => executeCommand(browserManager, command, nested => dispatch(nested, approved), savedFlow));
       return result;
     } catch (error) {
       return errorResponse(command.id, error instanceof Error ? error.message : String(error));

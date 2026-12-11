@@ -31,7 +31,7 @@ import { dispatchMouse, dispatchKeyboard, swipe } from './native-input.js';
 import { registerRoute, unregisterRoutes } from './network-routing.js';
 import { inspectReactTree, inspectReactFiber, startReactRenders, stopReactRenders, inspectSuspense, measureVitals } from './browser-diagnostics.js';
 import { auditAccessibility } from './accessibility-audit.js';
-import { confirmFlow, runFlowCommand } from './flows.js';
+import { confirmFlow, getSavedFlow, runFlowCommand } from './flows.js';
 import { startHAR, stopHAR } from './har.js';
 import {
   executeSemanticLocatorSubaction,
@@ -106,6 +106,7 @@ export async function executeCommand(
   browser: BrowserManager,
   command: Command,
   dispatch = (nested: Command): Promise<Response> => executeCommand(browser, nested),
+  savedFlow?: Awaited<ReturnType<typeof getSavedFlow>>,
 ): Promise<Response> {
   const { id } = command;
 
@@ -126,14 +127,14 @@ export async function executeCommand(
       case 'confirm':
       case 'deny':
         if (command.dryRun) return dryRun(id, `${command.action} a pending flow write`);
-        return successResponse(id, await confirmFlow(browser, command.confirmationId, command.action === 'confirm'));
+        return successResponse(id, await confirmFlow(browser, command.confirmationId, command.action === 'confirm', dispatch));
 
       case 'flow_list':
       case 'flow_steps':
       case 'flow_save':
       case 'flow_run':
         if (command.dryRun) return dryRun(id, command.action.replaceAll('_', ' '));
-        return successResponse(id, await runFlowCommand(browser, command));
+        return successResponse(id, await runFlowCommand(browser, command, dispatch, savedFlow));
 
       case 'batch': {
         const results = [];

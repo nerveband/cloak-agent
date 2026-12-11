@@ -1,6 +1,6 @@
 // BrowserManager — lifecycle, snapshots, tabs, and state for CloakBrowser + Playwright.
 
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Disposable } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Response as BrowserResponse, Disposable } from 'playwright-core';
 import type { LaunchContextOptions } from 'cloakbrowser';
 import { mkdir } from 'node:fs/promises';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
@@ -112,6 +112,7 @@ export interface TrackedRequest {
 // ── BrowserManager ──────────────────────────────────────────────────────────
 
 export class BrowserManager {
+  private flowResponses = new WeakMap<TrackedRequest, BrowserResponse>();
   private browser: Browser | null = null;
   private contexts: BrowserContext[] = [];
   private pages: Page[] = [];
@@ -379,6 +380,7 @@ export class BrowserManager {
       if (entry) {
         entry.status = response.status();
         entry.responseHeaders = response.headers();
+        if (entry.resourceType === 'fetch' || entry.resourceType === 'xhr') this.flowResponses.set(entry, response);
       }
     });
 
@@ -882,6 +884,10 @@ export class BrowserManager {
       this.trackedRequests = [];
     }
     return requests;
+  }
+
+  getFlowResponse(request: TrackedRequest): BrowserResponse | undefined {
+    return this.flowResponses.get(request);
   }
 
   getRequest(id: string): TrackedRequest | undefined {

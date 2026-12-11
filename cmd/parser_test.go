@@ -1175,3 +1175,17 @@ func TestChromiumContractCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowRunFiltersKeepCommandScope(t *testing.T) {
+	flags, rest := ParseGlobalFlags([]string{"--json", "flow", "run", "review", "--fields", "name", "--where", "name=fix", "--limit", "1"})
+	if !flags.JSONOutput || flags.Fields != "" || flags.Limit != 0 {
+		t.Fatalf("unexpected global flags: %+v", flags)
+	}
+	command, err := ParseArgs(rest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, command, "fields", "name")
+	assertEq(t, command, "limit", uint64(1))
+	assertEq(t, command, "where", map[string]string{"name": "fix"})
+}
