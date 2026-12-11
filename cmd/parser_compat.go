@@ -63,6 +63,11 @@ func parseCompatCommand(action string, args []string) (map[string]interface{}, e
 		fields = []string{"userAgent"}
 	case "inserttext":
 		fields = []string{"text"}
+	case "inspect":
+		if len(args) == 1 && args[0] == "--no-open" {
+			command["noOpen"] = true
+			return command, nil
+		}
 	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]

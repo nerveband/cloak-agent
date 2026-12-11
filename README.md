@@ -328,6 +328,12 @@ metadata and counts. For a long-lived Chromium profile, launch with the same
 
 ### Launch / daemon lifecycle
 
+In an active Chromium session, `cloak-agent inspect` opens the bundled Chrome DevTools
+frontend for the current page. Its loopback server works with headed and headless sessions.
+Use `inspect --no-open` to get the URL without opening a desktop browser. Running
+`inspect` again replaces the previous endpoint, and closing the session shuts it down.
+Sessions with active action or domain restrictions deny unrestricted DevTools access.
+
 Use `launch` when an agent wants to establish a session with explicit CloakBrowser options instead of generating ad-hoc Node scripts.
 
 ```bash

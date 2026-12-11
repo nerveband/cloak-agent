@@ -12,6 +12,7 @@ import { loadBrowserState } from './browser-state.js';
 import { openCloakContext, resolveStockGeoip, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
 import { prepareProxy, proxyFromEnvironment } from './launch-proxy.js';
 import { assertDomain } from './domain-policy.js';
+import { InspectServer, showDevTools } from './inspect-server.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
@@ -153,6 +154,7 @@ export class BrowserManager {
   private readonly pageEmulation = new WeakMap<Page, CDPSession>();
   private isolatedWindowOptions: LaunchContextOptions | undefined;
   private selectedExecutable?: string;
+  private inspection?: InspectServer;
   private preparedProxy?: Awaited<ReturnType<typeof prepareProxy>>;
   private stockLocaleSettings: { timezone?: string; locale?: string } = {};
   private streamUrl: string | null = null;
@@ -845,13 +847,20 @@ export class BrowserManager {
     return this.cdpDeadline(session.send(method as any, params as any));
   }
 
-  async openDevTools() {
-    if (this.lastLaunchOptions?.headless !== false) throw new Error('Inspect requires a headed Chromium session.');
-    const page = this.getPage();
-    const session = await this.pageCDP(page);
-    const { targetInfo } = await session.send('Target.getTargetInfo');
-    const { targetId } = await session.send('Target.openDevTools', { targetId: targetInfo.targetId });
-    return { opened: true, targetId };
+  async openDevTools(noOpen = false) {
+    const executable = this.selectedExecutable;
+    if (!executable) throw new Error('Browser not launched');
+    await this.stopInspection();
+    const inspection = await InspectServer.start(this.getPage(), executable);
+    this.inspection = inspection;
+    if (!noOpen) showDevTools(inspection.url);
+    return { opened: true, url: inspection.url };
+  }
+
+  async stopInspection() {
+    const inspection = this.inspection;
+    this.inspection = undefined;
+    await inspection?.stop();
   }
 
   // ── Diagnostics ─────────────────────────────────────────────────────────
@@ -1085,6 +1094,7 @@ export class BrowserManager {
   // ── Teardown ────────────────────────────────────────────────────────────
 
   async close(options: { preserveLaunchOptions?: boolean } = {}): Promise<void> {
+    const inspectionError = await this.stopInspection().then(() => undefined, error => error);
     await this.recording.shutdown();
     let streamError: unknown;
     try { await this.stopScreencast(); } catch (error) { streamError = error; }
@@ -1141,5 +1151,6 @@ export class BrowserManager {
     }
     if (streamError) throw streamError;
     if (proxyError) throw proxyError;
+    if (inspectionError) throw inspectionError;
   }
 }

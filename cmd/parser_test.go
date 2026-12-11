@@ -1189,3 +1189,17 @@ func TestFlowRunFiltersKeepCommandScope(t *testing.T) {
 	assertEq(t, command, "limit", uint64(1))
 	assertEq(t, command, "where", map[string]string{"name": "fix"})
 }
+
+func TestInspectCommand(t *testing.T) {
+	command, err := ParseArgs([]string{"inspect"})
+	if err != nil || command["action"] != "inspect" {
+		t.Fatalf("inspect command = %v, %v", command, err)
+	}
+	command, err = ParseArgs([]string{"inspect", "--no-open"})
+	if err != nil || command["noOpen"] != true {
+		t.Fatalf("inspect --no-open command = %v, %v", command, err)
+	}
+	if _, err := ParseArgs([]string{"inspect", "--port", "3000"}); err == nil {
+		t.Fatal("inspect accepted a fixed port")
+	}
+}

@@ -770,7 +770,7 @@ export async function executeCommand(
 
       case 'inspect':
         if (command.dryRun) return dryRun(id, 'Open Chromium DevTools');
-        return successResponse(id, await browser.openDevTools());
+        return successResponse(id, await browser.openDevTools(command.noOpen));
 
       case 'bringtofront':
         if (command.dryRun) return dryRun(id, 'Bring the active tab to the front');

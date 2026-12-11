@@ -26,7 +26,8 @@ export class ActionPolicy {
   domains?: string[];
   private pending = new Map<string, { command: Command; action: string; approved: Set<string>; expires: number }>();
 
-  get enabled() { return !!this.path || this.categories.size > 0 || !!this.domains; }
+  get controlsActions() { return !!this.path || this.categories.size > 0; }
+  get enabled() { return this.controlsActions || !!this.domains; }
 
   configure(settings: Command['settings']): boolean {
     if (!settings) return false;

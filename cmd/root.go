@@ -318,7 +318,12 @@ func Execute(args []string) error {
 	}
 
 	// Format and print only after all local recovery bookkeeping succeeds.
-	PrintResponse(resp, flags)
+	if data, ok := resp.Data.(map[string]interface{}); command["action"] == "inspect" && ok &&
+		data["opened"] == true && !flags.JSONOutput && !flags.ContentBoundaries && flags.Fields == "" && flags.MaxOutput == nil {
+		fmt.Printf("Opened DevTools: %s\n", data["url"])
+	} else {
+		PrintResponse(resp, flags)
+	}
 
 	// Show update notice if available (non-blocking)
 	if updateCh != nil {
@@ -838,6 +843,7 @@ Inspection:
 
 Debugging:
   open [url] --enable react-devtools
+  inspect [--no-open]
   react tree|inspect|renders|suspense
   a11y [url] [--tags csv] [--selector css]
   vitals [url]                   Measure Core Web Vitals
