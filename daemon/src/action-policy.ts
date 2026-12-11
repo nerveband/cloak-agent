@@ -1,7 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Command, Response } from './protocol.js';
-import { errorResponse, successResponse } from './protocol.js';
+import { actionSettings, errorResponse, successResponse } from './protocol.js';
 import { normalizeDomains } from './domain-policy.js';
 
 const policy = z.object({
@@ -28,6 +29,25 @@ export class ActionPolicy {
 
   get controlsActions() { return !!this.path || this.categories.size > 0; }
   get enabled() { return this.controlsActions || !!this.domains; }
+
+  async restore(file: string) {
+    const raw = await readFile(file, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return undefined;
+      throw error;
+    });
+    if (raw !== undefined) this.configure(actionSettings.parse(JSON.parse(raw)));
+  }
+
+  async save(file: string) {
+    const temporary = `${file}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ allowedDomains: this.domains, actionPolicy: this.path,
+        confirmActions: [...this.categories].join(',') }), { mode: 0o600, flag: 'wx' });
+      await rename(temporary, file);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  }
 
   configure(settings: Command['settings']): boolean {
     if (!settings) return false;

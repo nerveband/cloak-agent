@@ -3,16 +3,28 @@ import { z } from 'zod';
 // ---------------------------------------------------------------------------
 // Base fields shared by every command
 // ---------------------------------------------------------------------------
+export const actionSettings = z.strictObject({
+  allowedDomains: z.array(z.string()).optional(),
+  actionPolicy: z.string().optional(),
+  confirmActions: z.string().optional(),
+  'allowed-domains': z.array(z.string()).optional(),
+  'action-policy': z.string().optional(),
+  'confirm-actions': z.string().optional(),
+}).transform(values => ({
+  ...(values['allowed-domains'] !== undefined || values.allowedDomains !== undefined
+    ? { allowedDomains: values['allowed-domains'] ?? values.allowedDomains } : {}),
+  ...(values['action-policy'] !== undefined || values.actionPolicy !== undefined
+    ? { actionPolicy: values['action-policy'] ?? values.actionPolicy } : {}),
+  ...(values['confirm-actions'] !== undefined || values.confirmActions !== undefined
+    ? { confirmActions: values['confirm-actions'] ?? values.confirmActions } : {}),
+}));
+
 const base = {
   id: z.string(),
   dryRun: z.boolean().optional(),
   relaunch: z.boolean().optional(),
   captureFlow: z.boolean().optional(),
-  settings: z.strictObject({
-    allowedDomains: z.array(z.string()).optional(),
-    actionPolicy: z.string().optional(),
-    confirmActions: z.string().optional(),
-  }).optional(),
+  settings: actionSettings.optional(),
   restore: z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(), save: z.enum(['auto', 'always', 'never']).optional(),
     checkURL: z.string().optional(), checkText: z.string().optional(), checkFunction: z.string().optional() }).optional(),
 };

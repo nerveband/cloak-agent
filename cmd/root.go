@@ -33,7 +33,7 @@ func Execute(args []string) error {
 	if err := loadSafetyFlags(&flags); err != nil {
 		return NewCLIError("validation_error", err.Error(), "Run 'cloak-agent --help' for valid arguments.", false, ExitValidation)
 	}
-	if flags.Namespace != "" {
+	if flags.Namespace != "" || os.Getenv("CLOAK_AGENT_NAMESPACE") != "" {
 		defer setTemporaryEnv("CLOAK_AGENT_NAMESPACE", flags.Namespace)()
 	}
 	if flags.JSONOutput || (!flags.HumanOutput && WantsJSON(args)) {

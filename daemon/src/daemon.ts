@@ -17,6 +17,7 @@ import { BrowserManager } from './browser.js';
 import { StreamServer } from './stream-server.js';
 import { ActionPolicy } from './action-policy.js';
 import { assertDomain } from './domain-policy.js';
+import { sessionNamespace } from './state-files.js';
 
 // ---------------------------------------------------------------------------
 // Session management
@@ -58,7 +59,7 @@ export function getAppDir(): string {
  */
 export function getSocketDir(): string {
   const base = process.env.CLOAK_AGENT_SOCKET_DIR || getAppDir();
-  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  const namespace = sessionNamespace();
   return namespace ? path.join(base, 'namespaces', namespace, 'run') : base;
 }
 
@@ -67,7 +68,7 @@ export function getSocketDir(): string {
  * Used on Windows where Unix sockets are unavailable.
  */
 export function getPortForSession(session: string): number {
-  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  const namespace = sessionNamespace();
   if (namespace) session = `${namespace}:${session}`;
   const hash = crypto.createHash('sha256').update(session).digest();
   const value = hash.readUInt16BE(0);
@@ -235,11 +236,15 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
   // Create browser manager
   const browserManager = new BrowserManager();
   const policy = new ActionPolicy();
+  const policyFile = path.join(socketDir, `policy-${crypto.createHash('sha256').update(session).digest('hex')}.json`);
   policy.configure({
     allowedDomains: process.env.CLOAK_AGENT_ALLOWED_DOMAINS?.split(','),
     actionPolicy: process.env.CLOAK_AGENT_ACTION_POLICY,
     confirmActions: process.env.CLOAK_AGENT_CONFIRM_ACTIONS,
   });
+  let policyUnreadable = false;
+  await policy.restore(policyFile).catch(() => { policyUnreadable = true; });
+  if (policy.enabled && !policyUnreadable) await policy.save(policyFile);
   let streamServer: StreamServer | null = new StreamServer(browserManager, 0, () => !policy.enabled);
   let streamPort: number | null = await streamServer.start();
   let explicitStream = false;
@@ -252,8 +257,15 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
   let commandQueue: Promise<unknown> = Promise.resolve();
   const dispatch = async (command: Command, approved = new Set<string>()): Promise<Response> => {
     try {
+      if (policyUnreadable && command.action !== 'close') {
+        throw new Error('Stored action controls could not be read. Close this session to reset them.');
+      }
       needsRestrictedRelaunch = policy.configure(command.settings) && browserManager.isLaunched() || needsRestrictedRelaunch;
+      if (command.settings && policy.enabled) await policy.save(policyFile);
       if (policy.enabled) await browserManager.stopInspection();
+      if (needsRestrictedRelaunch && browserManager.isLaunched() && !command.dryRun) {
+        await browserManager.close({ preserveLaunchOptions: true });
+      }
       const blocked = await policy.evaluate(command, approved);
       if (blocked) return blocked;
       if (policy.controlsActions && ['inspect', 'cdp'].includes(command.action)) {
@@ -287,9 +299,6 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         }
       }
       if (!command.dryRun) {
-        if (needsRestrictedRelaunch && browserManager.isLaunched()) {
-          await browserManager.close({ preserveLaunchOptions: true });
-        }
         browserManager.allowedDomains = policy.domains;
         needsRestrictedRelaunch = false;
         if (!browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
@@ -407,6 +416,8 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
           return data.closed === true || data.confirmed === true && !!data.result && closeCompleted(data.result);
         };
         if ((command.action === 'close' || command.action === 'confirm') && closeCompleted(result)) {
+          try { fs.rmSync(policyFile, { force: true }); }
+          catch (err) { console.error('[cloak-agent] could not clear saved action controls:', err); }
           socket.write(serializeResponse(result) + '\n', () => gracefulShutdown(server, browserManager, streamServer, session));
         } else {
           socket.write(serializeResponse(result) + '\n');

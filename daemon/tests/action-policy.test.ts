@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { ActionPolicy } from '../src/action-policy.js';
 import { BrowserManager } from '../src/browser.js';
 import { assertDomain, normalizeDomains } from '../src/domain-policy.js';
-import { successResponse, type Command } from '../src/protocol.js';
+import { parseCommand, successResponse, type Command } from '../src/protocol.js';
 
 it('parks compound actions, consumes confirmations, and reloads policy before running', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'cloak-policy-'));
@@ -43,6 +43,27 @@ it('normalizes domain lists and matches only label boundaries', () => {
     expect(() => assertDomain(domains, url)).toThrow();
   }
   expect(() => normalizeDomains([' , '])).toThrow();
+});
+
+it('recovers action controls from the last daemon and understands the upstream wire keys', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cloak-policy-store-'));
+  const path = join(directory, 'settings.json');
+  try {
+    const input = parseCommand(JSON.stringify({ id: 'test', action: 'title',
+      settings: { 'allowed-domains': ['example.net'], 'confirm-actions': 'click' } }));
+    if (!input.ok) throw new Error(input.error);
+    const previous = new ActionPolicy();
+    previous.configure(input.command.settings);
+    await previous.save(path);
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const replacement = new ActionPolicy();
+    await replacement.restore(path);
+    expect(replacement.domains).toEqual(['example.net']);
+    expect(await replacement.evaluate({ id: 'next', action: 'click', selector: 'button' }, new Set()))
+      .toMatchObject({ ok: true, data: { confirmation_id: 'next' } });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it('blocks document redirects and request-client traffic outside the allowed hosts', async () => {

@@ -7,9 +7,24 @@ import type { Command } from './protocol.js';
 
 type StateFileCommand = Extract<Command, { action: 'state_list' | 'state_show' | 'state_rename' | 'state_clear' | 'state_clean' }>;
 
+export function sessionNamespace(): string {
+  let value = '';
+  let separator = true;
+  for (const rune of process.env.CLOAK_AGENT_NAMESPACE ?? '') {
+    if (/[\p{L}\p{N}]/u.test(rune)) {
+      value += [...rune.toLowerCase()][0];
+      separator = false;
+    } else if (!separator) {
+      value += rune === '_' ? '_' : '-';
+      separator = true;
+    }
+  }
+  return value.replace(/[-_]+$/, '');
+}
+
 export function stateDirectory(): string {
   const root = process.env.CLOAK_AGENT_INSTALL_DIR || join(homedir(), '.cloak-agent');
-  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  const namespace = sessionNamespace();
   return namespace ? join(root, 'namespaces', namespace, 'sessions') : join(root, 'sessions');
 }
 
