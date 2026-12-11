@@ -33,6 +33,14 @@ Both CLIs passed the same loopback fixture for CORS preflight and response fulfi
 
 The paired command fixture verified base64 and standard-input evaluation, indexed batch results, default screenshot files, saved fetch replay, and recording with a contact sheet. Daemon regressions also exercised native input, init-script removal, retained time zone, CDP object handles, batch errors, and the saved-flow write gate. Saved flows currently replay captured same-origin fetch/XHR requests through the browser context. The reference can also try direct and UI-command replay and performs more response-shape validation. DevTools uses Chromium’s headed DevTools window instead of the reference’s inspection server. Cloak-agent retains its structured error and exit-code contract and accepts credential passwords through standard input. These differences prevent a claim of full command-contract equivalence.
 
+The startup fixture passed on both CLIs for script execution before the first
+page script, dedicated profile paths, state-file launch, and Chromium argument
+lists. Cloak-agent accepts a state file together with a dedicated profile.
+The reference rejects this combination. The audit also found reference flags
+for domain restrictions, general action policy and confirmations, daemon
+namespacing, output boundaries, and output limits that lack equivalent
+cloak-agent controls.
+
 The wrapper audit covered normal and persistent Playwright contexts, headless
 mode, extensions, viewport and window arguments, explicit seed/platform/GPU
 hints, default fingerprint toggles, human behavior presets and overrides, locale

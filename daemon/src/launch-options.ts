@@ -50,6 +50,7 @@ export async function buildLaunchOptions(command: LaunchCommand): Promise<Browse
   if (command.releaseChannel) options.releaseChannel = command.releaseChannel;
   if (command.colorScheme) options.colorScheme = command.colorScheme;
   if (command.launchOptions) options.launchOptions = command.launchOptions;
+  if (command.initScripts) options.initScripts = command.initScripts;
   if (command.licenseKey && command.licenseFile) throw new Error('Supply one CloakBrowser license source.');
   if (command.licenseKey) options.licenseKey = command.licenseKey;
   if (command.licenseFile) options.licenseKey = await readLicenseFile(command.licenseFile);

@@ -179,6 +179,23 @@ func TestParseArgs_OpenWithWrapperOptions(t *testing.T) {
 	}
 }
 
+func TestParseArgs_StartWithChromiumFlags(t *testing.T) {
+	m, err := ParseArgs([]string{"open", "https://example.com", "--profile", "./test-profile", "--state", "saved.json",
+		"--args", "--disable-features=Translate,HttpsUpgrades,--disable-gpu\n--window-size=640,480",
+		"--init-script", "first.js", "--init-script", "second.js"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, m, "userDataDir", "./test-profile")
+	assertEq(t, m, "storageState", "saved.json")
+	if fmt.Sprint(m["args"]) != "[--disable-features=Translate,HttpsUpgrades --disable-gpu --window-size=640,480]" {
+		t.Fatalf("unexpected browser arguments %v", m["args"])
+	}
+	if fmt.Sprint(m["initScripts"]) != "[first.js second.js]" {
+		t.Fatalf("unexpected bootstrap scripts %v", m["initScripts"])
+	}
+}
+
 func TestParseArgs_LaunchWithOptions(t *testing.T) {
 	m, err := ParseArgs([]string{"launch", "https://example.com", "--profile", "shop", "--proxy", "http://proxy:8080", "--timezone", "America/New_York", "--locale", "en-US", "--viewport", "1440x900", "--geoip", "--fingerprint-seed", "42", "--arg", "--disable-gpu"})
 	if err != nil {

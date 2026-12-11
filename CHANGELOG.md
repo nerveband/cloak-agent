@@ -11,6 +11,8 @@
   windows, encrypted session restore, response bodies, and WCAG diagnostics.
 - Resolve snapshot refs in bounded batches, limit extraction with `--depth`,
   and return the actionable tree alone with `snapshot --text`.
+- Accept Chromium argument lists, explicit profile paths, and startup scripts
+  on navigation. Restore print media after a new tab's first navigation.
 
 - Add managed browser state files with list, count summaries, rename and
   cleanup. Named state files use the same cookie and storage replay as explicit

@@ -888,7 +888,7 @@ Exit codes:
   0 success, 64 validation/input, 69 daemon/browser/network, 70 timeout, 1 internal/command failure
 
 Launch flags:
-  --profile <name>               Persistent profile name
+  --profile <name|path>          Named profile or dedicated profile directory
   --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
   --proxy-bypass <hosts>         Comma-separated proxy exclusions
   --user-data-dir <path>         Explicit persistent Chromium profile directory
@@ -911,13 +911,15 @@ Launch flags:
   --gpu-renderer <name>          Override GPU renderer
   --user-agent <ua>              Override user agent
   --executable-path <path>       Use a specific browser executable
-  --storage-state <path>         Apply Playwright storage state on launch
+  --state <path>                 Apply storage state on launch (alias --storage-state)
+  --init-script <path>           Add a script before page code runs (repeatable)
   --ignore-https-errors          Ignore TLS certificate errors
   --ca-cert <path>               Trust a CA certificate or PEM bundle (Linux; requires certutil)
   --no-ca-cert                   Clear CA trust for the new launch
   --context-options <json>       Extra Playwright context options JSON object
   --launch-options <json>        Playwright timeout, slowMo, and signal handling
   --arg <flag>                   Extra Chromium/CloakBrowser arg (repeatable)
+  --args <flags>                 Newline-separated switches, or commas before a switch
   --webmcp                       Enable experimental WebMCP capability detection
   --no-webmcp                    Do not add WebMCP feature flags
 

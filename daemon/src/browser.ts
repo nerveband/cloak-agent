@@ -11,7 +11,7 @@ import { installReactDevTools } from './browser-diagnostics.js';
 import { loadBrowserState } from './browser-state.js';
 import { openCloakContext, resolveStockGeoip, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
 import { prepareProxy, proxyFromEnvironment } from './launch-proxy.js';
-import { toAIFriendlyError } from './errors.js';
+import { toAIFriendlyError, validateFilePath } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
 import {
@@ -44,6 +44,7 @@ export interface BrowserLaunchOptions extends StealthOptions {
   licenseKey?: string;
   colorScheme?: 'light' | 'dark' | 'no-preference';
   launchOptions?: SafeLaunchOptions;
+  initScripts?: string[];
   extensionPaths?: string[];
   humanize?: boolean;
   humanPreset?: 'default' | 'careful';
@@ -290,6 +291,7 @@ export class BrowserManager {
       this.registerPage(context.pages()[0] ?? await context.newPage());
 
       for (const context of this.contexts) {
+        await this.applyLaunchScripts(context, options.initScripts);
         await this.applyInitScripts(context);
         if (options.enable?.length) await installReactDevTools(context);
         context.on('page', (page) => this.registerPage(page));
@@ -384,6 +386,10 @@ export class BrowserManager {
     for (const script of this.initScripts.values()) {
       script.registrations.set(context, await context.addInitScript({ content: script.source }));
     }
+  }
+
+  private async applyLaunchScripts(context: BrowserContext, paths: string[] = []) {
+    for (const path of paths) await context.addInitScript({ path: validateFilePath(path) });
   }
 
   async registerInitScript(source: string) {
@@ -635,6 +641,7 @@ export class BrowserManager {
     const context = await openCloakContext(this.selectedExecutable, { ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
       await this.applyContextPermissions(context);
+      await this.applyLaunchScripts(context, this.lastLaunchOptions?.initScripts);
       await this.applyInitScripts(context);
       if (this.lastLaunchOptions?.enable?.length) await installReactDevTools(context);
       const page = await context.newPage();

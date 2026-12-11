@@ -59,6 +59,23 @@ describe('CloakBrowser launch contract', () => {
     }
   }, 40_000);
 
+  it('runs launch scripts before page JavaScript and in isolated windows', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'cloak-launch-script-'));
+    try {
+      const script = join(directory, 'init.js');
+      await writeFile(script, 'globalThis.bootstrapValue = 17;');
+      const url = 'data:text/html,<script>globalThis.firstValue = globalThis.bootstrapValue</script>';
+      expect(await launch({ url, initScripts: [script] })).toMatchObject({ ok: true });
+      expect(await browser.getPage().evaluate('globalThis.firstValue')).toBe(17);
+      await browser.newWindow();
+      await browser.getPage().goto(url);
+      expect(await browser.getPage().evaluate('globalThis.firstValue')).toBe(17);
+    } finally {
+      await browser.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it('routes browser requests through an authenticated proxy and honors bypass rules', async () => {
     const proxyAuthorization = 'Basic ' + Buffer.from('fixture:proxy').toString('base64');
     const proxied = 'http://cloak-proxy.invalid/';

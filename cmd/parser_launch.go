@@ -3,9 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var chromiumArgBoundary = regexp.MustCompile(`,[ \t]*(--)`)
 
 func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 	m := map[string]interface{}{"action": "launch"}
@@ -57,10 +60,22 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 			}
 			m["launchOptions"] = options
 		case "--profile":
-			if i+1 < len(rest) {
-				m["profile"] = rest[i+1]
-				i++
+			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+				return nil, fmt.Errorf("--profile requires a name or path")
 			}
+			i++
+			if strings.ContainsAny(rest[i], "/\\") || rest[i] == "." {
+				m["userDataDir"] = rest[i]
+			} else {
+				m["profile"] = rest[i]
+			}
+		case "--init-script":
+			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+				return nil, fmt.Errorf("--init-script requires a path")
+			}
+			i++
+			scripts, _ := m["initScripts"].([]string)
+			m["initScripts"] = append(scripts, rest[i])
 		case "--proxy":
 			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
 				return nil, fmt.Errorf("--proxy requires a server address")
@@ -136,7 +151,7 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 				m["executablePath"] = rest[i+1]
 				i++
 			}
-		case "--storage-state":
+		case "--storage-state", "--state":
 			if i+1 < len(rest) {
 				m["storageState"] = rest[i+1]
 				i++
@@ -165,6 +180,17 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 			if i+1 < len(rest) {
 				addLaunchArg(m, rest[i+1])
 				i++
+			}
+		case "--args":
+			if i+1 == len(rest) {
+				return nil, fmt.Errorf("--args requires Chromium switches")
+			}
+			i++
+			raw := chromiumArgBoundary.ReplaceAllString(rest[i], "\n$1")
+			for _, value := range strings.Split(raw, "\n") {
+				if arg := strings.TrimSpace(value); arg != "" {
+					addLaunchArg(m, arg)
+				}
 			}
 		default:
 			if strings.HasPrefix(rest[i], "--arg=") {

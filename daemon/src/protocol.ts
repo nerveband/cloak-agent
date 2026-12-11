@@ -82,6 +82,7 @@ const launch = z.object({
     timeout: z.number().nonnegative().optional(), slowMo: z.number().nonnegative().optional(),
     handleSIGINT: z.boolean().optional(), handleSIGTERM: z.boolean().optional(), handleSIGHUP: z.boolean().optional(),
   }).optional(),
+  initScripts: z.array(z.string().min(1)).optional(),
   humanize: z.boolean().optional(),
   humanPreset: z.enum(['default', 'careful']).optional(),
   humanConfig: looseRecord.optional(),
