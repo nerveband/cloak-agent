@@ -1,4 +1,4 @@
-import { selectors, type Page, type Frame, type JSHandle } from 'playwright-core';
+import { selectors, type Page, type Frame, type JSHandle, type Locator } from 'playwright-core';
 
 // ARIA snapshot engine — parses Playwright's accessibility tree and assigns
 // @ref IDs to interactive elements so AI agents can target them with minimal tokens.
@@ -16,6 +16,7 @@ export interface RefData {
 
 export interface SnapshotOptions {
   urls?: boolean;
+  cursor?: boolean;
   selector?: string;
   interactive?: boolean;
   compact?: boolean;
@@ -334,6 +335,63 @@ await selectors.register('cloakref', () => {
 
 const identities = new WeakMap<Page | Frame, { generation: number; handle: JSHandle<WeakMap<Element, string>> }>();
 
+async function cursorSnapshot(scope: Locator, ids: JSHandle<WeakMap<Element, string>>,
+  maxDepth: number | undefined, refs: Record<string, RefData>): Promise<string> {
+  const candidates = await scope.evaluateHandle((root, limit) => {
+    const nativeSelector = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="checkbox"],[role="radio"],[role="switch"],[role="textbox"]';
+    const matches: Array<{ element: Element; kind: string; hints: string[]; name: string }> = [];
+    function scan(element: Element, depth: number) {
+      if ((limit !== undefined && limit < depth) || element.matches('[hidden],[aria-hidden="true"],[inert]')) return;
+      const style = getComputedStyle(element);
+      if (style.display === 'none') return;
+      const pointer = style.cursor === 'pointer' && (!element.parentElement || getComputedStyle(element.parentElement).cursor !== 'pointer');
+      const clickable = element.hasAttribute('onclick') || (element instanceof HTMLElement && element.onclick !== null);
+      const tabindex = element.hasAttribute('tabindex') && element.getAttribute('tabindex') !== '-1';
+      const editable = element.matches('[contenteditable="true"],[contenteditable=""]');
+      if (style.visibility === 'visible' && (pointer || clickable || tabindex || editable) &&
+          !element.closest(nativeSelector) && !element.querySelector(nativeSelector) &&
+          element.getBoundingClientRect().width > 0 && element.getBoundingClientRect().height > 0) {
+        const hints = [];
+        if (pointer) hints.push('cursor:pointer');
+        if (clickable) hints.push('onclick');
+        if (tabindex) hints.push('tabindex');
+        if (editable) hints.push('contenteditable');
+        const kind = pointer || clickable ? 'clickable' : editable ? 'editable' : 'focusable';
+        matches.push({ element, kind, hints, name: (element.getAttribute('aria-label') ?? element.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 100) });
+      }
+      for (const child of element.children) scan(child, depth + 1);
+      if (element.shadowRoot) for (const child of element.shadowRoot.children) scan(child, depth + 1);
+    }
+    scan(root, 0);
+    return matches;
+  }, maxDepth);
+  const lines = [];
+  try {
+    const length = await candidates.evaluate(items => items.length);
+    for (let index = 0; index < length; index++) {
+      const candidate = await candidates.getProperty(String(index));
+      const element = await candidate.getProperty('element');
+      try {
+        const { ref, kind, name, hints } = await candidate.evaluate((item, { ids, proposed }) => {
+          const ref = ids.get(item.element) ?? proposed;
+          ids.set(item.element, ref);
+          return { ref, kind: item.kind, name: item.name, hints: item.hints };
+        }, { ids, proposed: nextRef() });
+        if (refs[ref]) continue;
+        await element.asElement()?.$$eval(`cloakref=bind:${ref}`, () => null);
+        refs[ref] = { role: 'generic', name, selector: `cloakref=${ref}` };
+        lines.push(`- generic${name ? ` ${JSON.stringify(name)}` : ''} [ref=${ref}] ${kind} [${hints.join(', ')}]`);
+      } finally {
+        await element.dispose();
+        await candidate.dispose();
+      }
+    }
+  } finally {
+    await candidates.dispose();
+  }
+  return lines.join('\n');
+}
+
 export async function getEnhancedSnapshot(
   page: Page | Frame,
   options: SnapshotOptions = {},
@@ -382,6 +440,10 @@ export async function getEnhancedSnapshot(
       }
     }
     if (tree) trees.push(tree.replaceAll('[stable-ref=', '[ref='));
+    if (options.cursor) {
+      const cursor = await cursorSnapshot(scope, identity.handle, options.maxDepth, refs);
+      if (cursor) trees.push(cursor);
+    }
   }
   return { tree: trees.join('\n'), refs };
 }

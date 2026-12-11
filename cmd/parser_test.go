@@ -888,7 +888,7 @@ func TestSnapshotAndConditionalScreenshotOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"snapshot", "--unknown"}, {"snapshot", "-s"}, {"snapshot", "-d", "-1"},
 		{"screenshot", "--threshold", "0.1"}, {"screenshot", "--if-changed", "--threshold", "NaN"},
-		{"screenshot", "--if-changed", "--threshold", "1.1"}, {"screenshot", "a.png", "b.png"}, {"screenshot", "--unknown"},
+		{"screenshot", "--if-changed", "--threshold", "1.1"}, {"screenshot", "a.png", "b.png", "c.png"}, {"screenshot", "--unknown"},
 	} {
 		if _, err := ParseArgs(args); err == nil {
 			t.Fatalf("expected validation error for %v", args)
@@ -974,4 +974,31 @@ func TestLiteralArgumentsSkipGlobalFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertEq(t, command, "value", "--session literal")
+}
+
+func TestCaptureParityParser(t *testing.T) {
+	for _, test := range []struct {
+		args []string
+		key  string
+		want interface{}
+	}{
+		{[]string{"snapshot", "-i", "-C"}, "cursor", true},
+		{[]string{"screenshot", "#target", "shot.png", "--annotate"}, "selector", "#target"},
+		{[]string{"screenshot", "shot.png", "-f"}, "fullPage", true},
+		{[]string{"diff", "snapshot", "-i", "--urls"}, "urls", true},
+		{[]string{"diff", "url", "http://example.test/", "http://example.test/other", "--screenshot", "--full"}, "fullPage", true},
+		{[]string{"diff", "screenshot", "-b", "before.png", "--output", "after.png"}, "action", "diff_screenshot"},
+	} {
+		t.Run(strings.Join(test.args, " "), func(t *testing.T) {
+			_, args := ParseGlobalFlags(test.args)
+			command, err := ParseArgs(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, command, test.key, test.want)
+		})
+	}
+	if _, err := ParseArgs([]string{"diff", "url", "a", "b", "--full"}); err == nil {
+		t.Fatal("invalid diff URL flags accepted")
+	}
 }

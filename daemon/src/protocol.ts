@@ -125,6 +125,7 @@ const keyboard_inserttext = z.object({ ...base, action: z.literal('keyboard_inse
 const snapshot = z.object({
   ...base,
   action: z.literal('snapshot'),
+  cursor: z.boolean().optional(),
   urls: z.boolean().optional(),
   interactive: z.boolean().optional(),
   maxDepth: z.number().int().nonnegative().optional(),
@@ -138,6 +139,10 @@ const snapshot = z.object({
 const screenshot = z.object({
   ...base,
   action: z.literal('screenshot'),
+  annotate: z.boolean().optional(),
+  screenshotDir: z.string().optional(),
+  outputDir: z.string().optional(),
+  format: z.enum(['png', 'jpeg']).optional(),
   ifChanged: z.boolean().optional(),
   threshold: z.number().min(0).max(1).optional(),
   selector: z.string().optional(),
@@ -146,6 +151,16 @@ const screenshot = z.object({
   quality: z.number().optional(),
   type: z.enum(['png', 'jpeg']).optional(),
 });
+
+const diffScope = { selector: z.string().optional(), compact: z.boolean().optional(), maxDepth: z.number().int().nonnegative().optional() };
+const diff_snapshot = z.object({ ...base, action: z.literal('diff_snapshot'), ...diffScope, baseline: z.string().optional(),
+  interactive: z.boolean().optional(), urls: z.boolean().optional() });
+const diff_screenshot = z.object({ ...base, action: z.literal('diff_screenshot'), baseline: z.string().min(1),
+  selector: z.string().optional(), fullPage: z.boolean().optional(), output: z.string().optional(),
+  threshold: z.number().min(0).max(1).optional() });
+const diff_url = z.object({ ...base, action: z.literal('diff_url'), ...diffScope,
+  url1: z.string().min(1), url2: z.string().min(1), waitUntil: waitUntilEnum,
+  screenshot: z.boolean().optional(), fullPage: z.boolean().optional() });
 
 const pdf = z.object({
   ...base,
@@ -311,7 +326,7 @@ const allSchemas = [
   // Snapshot
   snapshot,
   // Screenshot / PDF
-  screenshot, pdf,
+  screenshot, diff_snapshot, diff_screenshot, diff_url, pdf,
   // Evaluate / CDP
   evaluate, read, cdp,
   // Wait
@@ -516,7 +531,7 @@ function safetyMetadata(action: string): Record<string, boolean | string> {
     'profile_create', 'cdp', 'webmcp_call', 'evaluate', 'pushstate',
     'keyboard_type', 'keyboard_inserttext', 'frame', 'state_save', 'download', 'waitfordownload',
     'state_rename', 'state_clear', 'state_clean', 'har_start', 'har_stop', 'nth',
-    'profiler_start', 'profiler_stop', 'screenshot', 'pdf', 'read', 'console', 'errors',
+    'profiler_start', 'profiler_stop', 'screenshot', 'diff_url', 'diff_snapshot', 'diff_screenshot', 'pdf', 'read', 'console', 'errors',
   ]);
   const destructive = new Set(['close', 'tab_close', 'cookies_clear', 'storage_clear', 'unroute', 'fingerprint_rotate', 'state_clear', 'state_clean']);
   const idempotent = new Set(['profile_create', 'profile_list', 'schema', 'url', 'title', 'snapshot', 'requests', 'console', 'errors']);

@@ -82,6 +82,56 @@ describe('session page safety', () => {
     expect(await browser.getLocatorForRef(Object.keys(snapshot.refs)[0]).count()).toBe(1);
   });
 
+  it('binds cursor hints to actionable refs and draws temporary screenshot annotations', async () => {
+    const page = browser.getPage();
+    await page.setContent('<div style="cursor:pointer" onclick="this.dataset.hit=1">Custom control</div><button>Native</button>');
+    const { tree, refs } = await browser.getSnapshot({ interactive: true, cursor: true });
+    expect(tree).toContain('clickable [cursor:pointer, onclick]');
+    const ref = Object.keys(refs).find(ref => refs[ref].name === 'Custom control')!;
+    await browser.getLocatorForRef(ref).click();
+    expect(await page.locator('div').getAttribute('data-hit')).toBe('1');
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-annotation-'));
+    try {
+      const path = join(dir, 'shot.png');
+      const response = await executeCommand(browser, { id: 'annotate', action: 'screenshot', path, annotate: true });
+      expect(response, JSON.stringify(response)).toMatchObject({ ok: true, data: { path, annotations: expect.arrayContaining([
+        expect.objectContaining({ ref, name: 'Custom control', box: expect.objectContaining({ width: expect.any(Number) }) }),
+      ]) } });
+      expect((await stat(path)).size).toBeGreaterThan(100);
+      expect(await page.locator('[aria-hidden=true]').count()).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('compares previous snapshots and images and leaves a URL comparison on the second page', async () => {
+    const page = browser.getPage();
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-diff-'));
+    try {
+      const baseline = join(dir, 'before.png');
+      const output = join(dir, 'diff.png');
+      await page.setContent('<body style="background:#fff"><button>Before</button></body>');
+      expect(await executeCommand(browser, { id: 'snap', action: 'snapshot', interactive: true })).toMatchObject({ ok: true });
+      await page.screenshot({ path: baseline });
+      await page.setContent('<body style="background:#000"><button>After</button></body>');
+      const text = await executeCommand(browser, { id: 'diff', action: 'diff_snapshot' });
+      expect(text, JSON.stringify(text)).toMatchObject({ ok: true, data: { changed: true, additions: 1, removals: 1 } });
+      const image = await executeCommand(browser, { id: 'img', action: 'diff_screenshot', baseline, output });
+      expect(image, JSON.stringify(image)).toMatchObject({ ok: true, data: { match: false, diffPath: output } });
+      expect((await stat(output)).size).toBeGreaterThan(100);
+      const context = browser.getContext();
+      await context.route('https://review.invalid/diff/*', route => route.fulfill({ contentType: 'text/html',
+        body: `<button>${route.request().url().endsWith('/second') ? 'After' : 'Before'}</button>` }));
+      const url1 = 'https://review.invalid/diff/first';
+      const url2 = 'https://review.invalid/diff/second';
+      const result = await executeCommand(browser, { id: 'urls', action: 'diff_url', url1, url2, screenshot: true });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, data: { url1, url2, snapshot: { changed: true }, screenshot: { match: expect.any(Boolean) } } });
+      expect(page.url()).toBe(url2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('exports a HAR with text bodies and can retry after an invalid output directory', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'cloak-har-test-'));
     try {

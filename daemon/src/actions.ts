@@ -5,6 +5,7 @@
 
 import fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 import { PNG } from 'pngjs';
 import type { Page, Frame, BrowserContext, Locator } from 'playwright-core';
 import { devices } from 'playwright-core';
@@ -14,7 +15,9 @@ import { successResponse, errorResponse, dumpSchema, dumpAllSchemas } from './pr
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import { listProfiles, ensureProfileDir } from './stealth.js';
-import { getSnapshotStats, parseRef } from './snapshot.js';
+import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
+import { annotateScreenshot } from './annotated-screenshot.js';
+import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
 import { buildLaunchOptions } from './launch-options.js';
 import { runWebMCP } from './webmcp.js';
 import { executeStateFileAction, statePath, stateDirectory } from './state-files.js';
@@ -26,6 +29,7 @@ import {
 } from './semantic-actions.js';
 
 const snapshotHistory = new WeakMap<Frame, Map<string, { tree: string; revision: number; generation: number }>>();
+const lastCommandSnapshot = new WeakMap<Page, { frame: Frame; options: SnapshotOptions; tree: string }>();
 const screenshotHistory = new WeakMap<Page, Map<string, PNG>>();
 
 const daemonVersion = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')).version as string;
@@ -399,9 +403,11 @@ export async function executeCommand(
           compact: command.compact,
           selector: command.selector,
           urls: command.urls,
+          cursor: command.cursor,
         };
         const frame = browser.getFrame();
         const { tree, refs } = await browser.getSnapshot(opts);
+        lastCommandSnapshot.set(browser.getPage(), { frame, options: opts, tree });
         const stats = getSnapshotStats(tree, refs);
         if (!command.delta && !command.full) return successResponse(id, { tree, stats });
         const key = JSON.stringify(opts);
@@ -434,6 +440,68 @@ export async function executeCommand(
       // Screenshot / PDF
       // =====================================================================
 
+      case 'diff_snapshot': {
+        if (command.dryRun) return dryRun(id, 'Compare the current snapshot with a baseline');
+        const page = browser.getPage();
+        const frame = browser.getFrame();
+        const requested = {
+          selector: command.selector, interactive: command.interactive, compact: command.compact,
+          maxDepth: command.maxDepth, urls: command.urls,
+        };
+        let options: SnapshotOptions = requested;
+        let baseline: string;
+        if (command.baseline) {
+          baseline = await fs.readFile(validateFilePath(command.baseline), 'utf8');
+        } else {
+          const previous = lastCommandSnapshot.get(page);
+          if (!previous) throw new Error('no_baseline: run snapshot first or pass --baseline <file>.');
+          if (previous.frame !== frame || Object.entries(requested).some(([key, value]) =>
+            value !== undefined && value !== previous.options[key as keyof SnapshotOptions])) {
+            throw new Error('baseline_mismatch: snapshot frame or options differ. Run snapshot or pass --baseline <file>.');
+          }
+          options = previous.options;
+          baseline = previous.tree;
+        }
+        const { tree } = await browser.getSnapshot(options);
+        const result = compareSnapshots(baseline, tree);
+        lastCommandSnapshot.set(page, { frame, options, tree });
+        return successResponse(id, result);
+      }
+
+      case 'diff_url': {
+        if (command.dryRun) return dryRun(id, 'Compare snapshots of two URLs');
+        if (command.fullPage && !command.screenshot) throw new Error('fullPage requires screenshot.');
+        const page = browser.getPage();
+        browser.setActiveFrame(null);
+        const options = { selector: command.selector, compact: command.compact, maxDepth: command.maxDepth };
+        await page.goto(command.url1, { waitUntil: command.waitUntil });
+        const first = await browser.getSnapshot(options);
+        const before = command.screenshot ? PNG.sync.read(await page.screenshot({ fullPage: command.fullPage })) : undefined;
+        await page.goto(command.url2, { waitUntil: command.waitUntil });
+        const second = await browser.getSnapshot(options);
+        const snapshot = compareSnapshots(first.tree, second.tree);
+        const { diff: _patch, ...counts } = snapshot;
+        const screenshot = before && { ...compareImages(before,
+          PNG.sync.read(await page.screenshot({ fullPage: command.fullPage }))).data, diffPath: null };
+        return successResponse(id, {
+          url1: command.url1, url2: command.url2, snapshot1: first.tree, snapshot2: second.tree, snapshot,
+          diff: { ...counts, identical: !counts.changed, deletions: counts.removals },
+          ...(screenshot && { screenshot }),
+        });
+      }
+
+      case 'diff_screenshot': {
+        if (command.dryRun) return dryRun(id, 'Compare a screenshot with an image baseline');
+        const baseline = decodeImage(await fs.readFile(validateFilePath(command.baseline)));
+        const page = browser.getPage();
+        const target = command.selector ? resolveLocator(command.selector, browser, page) : page;
+        const current = PNG.sync.read(await target.screenshot({ fullPage: command.fullPage }));
+        const result = compareImages(baseline, current, command.threshold, !!command.output);
+        const path = command.output ? validateFilePath(command.output) : null;
+        if (path && result.image) await fs.writeFile(path, PNG.sync.write(result.image), { mode: 0o600 });
+        return successResponse(id, { ...result.data, diffPath: path });
+      }
+
       case 'screenshot': {
         if (command.dryRun) {
           return dryRun(
@@ -442,27 +510,39 @@ export async function executeCommand(
           );
         }
         if (command.threshold !== undefined && !command.ifChanged) throw new Error('threshold requires ifChanged');
-        if (command.ifChanged && command.type === 'jpeg') throw new Error('ifChanged requires PNG captures');
+        const type = command.format ?? command.type;
+        if (command.ifChanged && type === 'jpeg') throw new Error('ifChanged requires PNG captures');
         const page = browser.getPage();
         const opts: Record<string, unknown> = {};
         if (command.fullPage !== undefined) opts.fullPage = command.fullPage;
-        if (command.type) opts.type = command.type;
-        if (command.quality !== undefined) opts.quality = command.quality;
-        const validPath = command.path ? validateFilePath(command.path) : undefined;
+        if (type) opts.type = type;
+        if (type === 'jpeg') opts.quality = command.quality ?? 80;
+        let validPath = command.path ? validateFilePath(command.path) : undefined;
+        const requestedDirectory = command.outputDir ?? command.screenshotDir;
+        if (!validPath && (requestedDirectory || command.annotate)) {
+          const outputDirectory = validateFilePath(requestedDirectory ??
+            join(process.env.CLOAK_AGENT_INSTALL_DIR || join(homedir(), '.cloak-agent'), 'tmp', 'screenshots'));
+          await fs.mkdir(outputDirectory, { recursive: true, mode: 0o700 });
+          validPath = join(outputDirectory, `screenshot-${Date.now()}.${type === 'jpeg' ? 'jpg' : 'png'}`);
+        }
         if (command.ifChanged && validPath && !validPath.toLowerCase().endsWith('.png')) throw new Error('ifChanged requires a .png output path');
         const target = command.selector ? resolveLocator(command.selector, browser, page) : page;
-        if (!command.ifChanged && validPath) {
+        if (!command.ifChanged && validPath && !command.annotate) {
           await target.screenshot({ ...opts, path: validPath });
           return successResponse(id, { path: validPath });
         }
-        const buffer = await target.screenshot(opts);
+        const annotated = command.annotate ? await annotateScreenshot(browser, page, target, command.fullPage ?? false) : undefined;
+        let buffer: Buffer;
+        try { buffer = await target.screenshot(opts); }
+        finally { await annotated?.remove().catch(() => {}); }
+        const annotationData = annotated?.annotations.length ? { annotations: annotated.annotations } : {};
         let commit: (() => void) | undefined;
         let comparison: Record<string, unknown> = {};
         if (command.ifChanged) {
           const image = PNG.sync.read(buffer);
           const history = screenshotHistory.get(page) ?? new Map<string, PNG>();
           screenshotHistory.set(page, history);
-          const key = JSON.stringify([command.selector ?? null, command.fullPage ?? false]);
+          const key = JSON.stringify([command.selector ?? null, command.fullPage ?? false, command.annotate ?? false]);
           const previous = history.get(key);
           let difference = 1;
           if (previous && previous.width === image.width && previous.height === image.height) {
@@ -489,10 +569,10 @@ export async function executeCommand(
         if (validPath) {
           await fs.writeFile(validPath, buffer);
           commit?.();
-          return successResponse(id, { path: validPath, ...comparison });
+          return successResponse(id, { path: validPath, ...comparison, ...annotationData });
         }
         commit?.();
-        return successResponse(id, { base64: buffer.toString('base64'), type: command.type ?? 'png', ...comparison });
+        return successResponse(id, { base64: buffer.toString('base64'), type: type ?? 'png', ...comparison, ...annotationData });
       }
 
       case 'pdf': {

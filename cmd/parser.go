@@ -11,6 +11,7 @@ import (
 
 // GlobalFlags holds CLI-wide flags extracted before the subcommand.
 type GlobalFlags struct {
+	Annotate      bool   // --annotate on screenshot
 	Session       string // --session <name>, default "default"
 	JSONOutput    bool   // --json / --output json
 	HumanOutput   bool   // --output human
@@ -50,9 +51,17 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 				gf.Session = args[i+1]
 				i++
 			}
+		case "--annotate":
+			gf.Annotate = true
 		case "--json":
 			gf.JSONOutput = true
 		case "--output":
+			if len(rest) >= 2 && rest[0] == "diff" && rest[1] == "screenshot" &&
+				i+1 < len(args) && args[i+1] != "json" && args[i+1] != "human" {
+				rest = append(rest, args[i], args[i+1])
+				i++
+				continue
+			}
 			if i+1 < len(args) {
 				if args[i+1] == "json" {
 					gf.JSONOutput = true
@@ -191,6 +200,8 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				m["full"] = true
 			case "-u", "--urls":
 				m["urls"] = true
+			case "-C", "--cursor":
+				m["cursor"] = true
 			case "-d", "--depth", "--max-depth":
 				if i+1 >= len(rest) {
 					return nil, fmt.Errorf("snapshot requires a depth")
@@ -453,12 +464,43 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		}
 
 	// ── screenshot / pdf ────────────────────────────────────────────────
+	case "diff":
+		return parseDiffCommand(rest)
+
 	case "screenshot":
 		m := map[string]interface{}{"action": "screenshot"}
+		var positional []string
 		for i := 0; i < len(rest); i++ {
 			switch rest[i] {
-			case "--full":
+			case "--full", "-f":
 				m["fullPage"] = true
+			case "--annotate":
+				m["annotate"] = true
+			case "--format", "--quality", "--screenshot-dir":
+				option := rest[i]
+				i++
+				if i == len(rest) {
+					return nil, fmt.Errorf("screenshot %s requires a value", option)
+				}
+				switch option {
+				case "--format":
+					if rest[i] != "png" && rest[i] != "jpeg" {
+						return nil, fmt.Errorf("screenshot format must be png or jpeg")
+					}
+					m["type"] = rest[i]
+				case "--quality":
+					value, err := strconv.Atoi(rest[i])
+					if err != nil || value < 0 || value > 100 {
+						return nil, fmt.Errorf("screenshot quality must be an integer from 0 to 100")
+					}
+					m["quality"] = value
+				case "--screenshot-dir":
+					dir, err := absoluteArtifactPath(rest[i])
+					if err != nil {
+						return nil, err
+					}
+					m["screenshotDir"] = dir
+				}
 			case "--if-changed":
 				m["ifChanged"] = true
 			case "--threshold":
@@ -481,11 +523,24 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				if strings.HasPrefix(rest[i], "-") {
 					return nil, fmt.Errorf("unknown screenshot argument: %s", rest[i])
 				}
-				if _, exists := m["path"]; exists {
-					return nil, fmt.Errorf("screenshot accepts only one path")
-				}
-				m["path"] = rest[i]
+				positional = append(positional, rest[i])
 			}
+		}
+		switch len(positional) {
+		case 0:
+		case 1:
+			if m["selector"] != nil || screenshotLooksLikePath(positional[0]) {
+				m["path"] = positional[0]
+			} else {
+				m["selector"] = positional[0]
+			}
+		case 2:
+			if m["selector"] != nil {
+				return nil, fmt.Errorf("screenshot accepts one selector and one path")
+			}
+			m["selector"], m["path"] = positional[0], positional[1]
+		default:
+			return nil, fmt.Errorf("screenshot accepts one selector and one path")
 		}
 		if _, ok := m["threshold"]; ok && m["ifChanged"] != true {
 			return nil, fmt.Errorf("--threshold requires --if-changed")
