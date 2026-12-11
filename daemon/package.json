@@ -18,8 +18,11 @@
     "cloakbrowser": "0.8.0",
     "diff": "9.0.0",
     "jpeg-js": "0.4.4",
+    "mmdb-lib": "3.0.5",
     "playwright-core": "1.65.2",
     "pngjs": "7.0.0",
+    "proxy-chain": "3.0.4",
+    "socks-proxy-agent": "10.1.0",
     "ws": "8.23.2",
     "zod": "4.6.7"
   },

@@ -81,6 +81,8 @@ Current runtime baseline (locked in `daemon/package-lock.json`):
 
 - `cloakbrowser` `0.8.0` for the launch wrapper (stealth flags, humanize, geoip). Its binary download is disabled.
 - `playwright-core` `1.65.2` for browser control.
+- `proxy-chain` `3.0.4` for authenticated HTTP and SOCKS proxies. Optional GeoIP
+  lookup uses `mmdb-lib` `3.0.5` and `socks-proxy-agent` `10.1.0`.
 - `ws` `8.23.2` for the optional CDP-backed local viewport stream server.
 
 As of 2026-12-10, the latest CloakBrowser release is the Pro build
@@ -90,6 +92,17 @@ Google Chrome. WebMCP availability depends on the installed browser.
 CloakBrowser 0.8.0 sizes the browser window instead of emulating a viewport.
 The CLI's `--viewport WxH` flag now sets the window size. An explicit
 `--arg --window-size=W,H` takes precedence.
+
+Use `cloak-agent stealth binary` to check the installed Chromium against the
+security floor. `--browser-version` pins the reported version locally, and
+`--release-channel preview` requires an explicit installed executable.
+`--user-data-dir` uses an existing or new dedicated Chromium profile directory.
+`--no-stealth-args` skips the default fingerprint seed and platform flags.
+Stock Chrome applies locale and time zone through Chromium emulation. Binary
+fingerprint patches require an eligible CloakBrowser build. For CloakBrowser
+Pro, set `CLOAKBROWSER_LICENSE_KEY` in the daemon environment or use
+`--license-file` with an owner-only file. `cloak-agent stealth license` checks
+the key with CloakBrowser's service.
 
 ## Quick start
 
@@ -338,6 +351,20 @@ combined with `--profile` or `--ignore-https-errors`. The equivalent
 are supported. Install `libnss3-tools` on Debian/Ubuntu or `nss-tools` on RPM
 Linux before using it.
 
+### Proxy routing
+
+```bash
+cloak-agent --direct open https://example.com --proxy socks5h://127.0.0.1:1080
+cloak-agent --direct open https://example.com --proxy http://proxy.example:8080 \
+  --proxy-bypass localhost,127.0.0.1
+```
+
+For authentication, supply `CLOAK_AGENT_PROXY_USERNAME` and
+`CLOAK_AGENT_PROXY_PASSWORD` in the environment that starts the daemon, or pass
+a `proxy` object with `server`, `username`, `password`, and optional `bypass`
+via private JSON input. The daemon relays authenticated HTTP(S) and SOCKS
+through a loopback proxy. Use `--geoip` to request an egress IP lookup, or set
+`--timezone` and `--locale` explicitly. Tailgate configures its own proxy.
 
 ### Updates
 

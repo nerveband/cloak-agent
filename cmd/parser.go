@@ -224,6 +224,16 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 					m["waitUntil"] = rest[i]
 				}
 			default:
+				if strings.HasPrefix(arg, "--") {
+					launch, err := parseLaunchArgs(rest)
+					if err != nil {
+						return nil, err
+					}
+					if url, ok := launch["url"].(string); ok {
+						launch["url"] = navigationURL(url)
+					}
+					return launch, nil
+				}
 				if strings.HasPrefix(arg, "-") || m["url"] != nil {
 					return nil, fmt.Errorf("unexpected navigation argument: %s", arg)
 				}
@@ -1191,6 +1201,20 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		switch rest[0] {
 		case "status":
 			return map[string]interface{}{"action": "stealth_status"}, nil
+		case "binary", "license":
+			m := map[string]interface{}{"action": "stealth_" + rest[0]}
+			if len(rest) == 1 {
+				return m, nil
+			}
+			option, field := "--executable-path", "executablePath"
+			if rest[0] == "license" {
+				option, field = "--license-file", "licenseFile"
+			}
+			if len(rest) != 3 || rest[1] != option || strings.HasPrefix(rest[2], "--") {
+				return nil, fmt.Errorf("stealth %s accepts %s <path>", rest[0], option)
+			}
+			m[field] = rest[2]
+			return m, nil
 		default:
 			return nil, fmt.Errorf("unknown stealth subcommand: %s", rest[0])
 		}

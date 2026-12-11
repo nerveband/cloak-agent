@@ -143,6 +143,32 @@ func TestParseArgs_TabIDsLabelsAndNetworkFilters(t *testing.T) {
 	assertEq(t, requests, "status", "2xx")
 }
 
+func TestParseArgs_OpenWithWrapperOptions(t *testing.T) {
+	m, err := ParseArgs([]string{"open", "example.com", "--proxy", "socks5://127.0.0.1:1080",
+		"--proxy-bypass", "127.0.0.1", "--no-stealth-args", "--timezone-id", "America/Chicago",
+		"--user-data-dir", "/tmp/profile", "--browser-version", "159.0.8154.59", "--release-channel", "stable",
+		"--color-scheme", "dark", "--license-file", "/tmp/license", "--launch-options", `{"slowMo":10}`, "--wait", "load"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, expected := range map[string]interface{}{
+		"action": "launch", "url": "https://example.com", "proxy": "socks5://127.0.0.1:1080",
+		"proxyBypass": "127.0.0.1", "stealthArgs": false, "timezone": "America/Chicago",
+		"userDataDir": "/tmp/profile", "browserVersion": "159.0.8154.59", "releaseChannel": "stable",
+		"colorScheme": "dark", "licenseFile": "/tmp/license", "waitUntil": "load",
+	} {
+		if m[key] != expected {
+			t.Errorf("%s = %v, want %v", key, m[key], expected)
+		}
+	}
+	if opts, ok := m["launchOptions"].(map[string]interface{}); !ok || opts["slowMo"] != float64(10) {
+		t.Errorf("unexpected launch options %v", m["launchOptions"])
+	}
+	if _, err := ParseArgs([]string{"open", "example.com", "--proxy", "http://user:example@localhost:3128"}); err == nil {
+		t.Fatal("expected CLI to reject inline credentials")
+	}
+}
+
 func TestParseArgs_LaunchWithOptions(t *testing.T) {
 	m, err := ParseArgs([]string{"launch", "https://example.com", "--profile", "shop", "--proxy", "http://proxy:8080", "--timezone", "America/New_York", "--locale", "en-US", "--viewport", "1440x900", "--geoip", "--fingerprint-seed", "42", "--arg", "--disable-gpu"})
 	if err != nil {

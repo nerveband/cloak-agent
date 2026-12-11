@@ -888,7 +888,14 @@ Exit codes:
 
 Launch flags:
   --profile <name>               Persistent profile name
-  --proxy <url>                  Proxy server
+  --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
+  --proxy-bypass <hosts>         Comma-separated proxy exclusions
+  --user-data-dir <path>         Explicit persistent Chromium profile directory
+  --browser-version <version>   Require a matching locally installed build
+  --release-channel <name>       stable or preview (preview needs a local executable)
+  --license-file <path>          Read a CloakBrowser license from a private file
+  --color-scheme <name>          light, dark, or no-preference
+  --no-stealth-args              Skip automatic fingerprint seed and platform flags
   --timezone <tz>                Context timezone, e.g. America/New_York
   --locale <tag>                 Locale, e.g. en-US
   --viewport <WxH>               Viewport, e.g. 1440x900
@@ -908,6 +915,7 @@ Launch flags:
   --ca-cert <path>               Trust a CA certificate or PEM bundle (Linux; requires certutil)
   --no-ca-cert                   Clear CA trust for the new launch
   --context-options <json>       Extra Playwright context options JSON object
+  --launch-options <json>        Playwright timeout, slowMo, and signal handling
   --arg <flag>                   Extra Chromium/CloakBrowser arg (repeatable)
   --webmcp                       Enable experimental WebMCP capability detection
   --no-webmcp                    Do not add WebMCP feature flags

@@ -73,14 +73,17 @@ export function compareChromiumVersions(a: string, b: string): number {
 
 /** Read the Chromium version of a browser executable. */
 export function readChromiumVersion(executable: string): string | null {
+  return parseChromiumVersion(readBrowserVersionOutput(executable));
+}
+
+export function readBrowserVersionOutput(executable: string): string {
   if (process.platform === 'win32') {
     // chrome.exe --version prints nothing on Windows; its sibling directory is the version.
     const entries = fs.readdirSync(path.dirname(executable));
-    const versions = entries.map(parseChromiumVersion).filter((v): v is string => v !== null);
-    return versions.sort(compareChromiumVersions).at(-1) ?? null;
+    const versions = entries.filter(entry => /^\d+(?:\.\d+){3,4}$/.test(entry));
+    return versions.sort(compareChromiumVersions).at(-1) ?? '';
   }
-  const output = execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 15_000 });
-  return parseChromiumVersion(output);
+  return execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 15_000 }).trim();
 }
 
 /** Throw unless the executable reports a Chromium version at or above the floor. */

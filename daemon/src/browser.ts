@@ -1,13 +1,16 @@
 // BrowserManager — lifecycle, snapshots, tabs, and state for CloakBrowser + Playwright.
 
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Disposable } from 'playwright-core';
-import { launchContext, launchPersistentContext } from 'cloakbrowser';
+import type { LaunchContextOptions } from 'cloakbrowser';
+import { mkdir } from 'node:fs/promises';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
-import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
+import { assertPatchedChromium, fingerprintSeedArg, parseChromiumVersion, readBrowserVersionOutput, resolveBrowserExecutable } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
 import { installReactDevTools } from './browser-diagnostics.js';
 import { loadBrowserState } from './browser-state.js';
+import { openCloakContext, resolveStockGeoip, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
+import { prepareProxy, proxyFromEnvironment } from './launch-proxy.js';
 import { toAIFriendlyError } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
@@ -35,6 +38,12 @@ export interface BrowserLaunchOptions extends StealthOptions {
   timezone?: string;
   geoip?: boolean;
   executablePath?: string;
+  userDataDir?: string;
+  browserVersion?: string;
+  releaseChannel?: 'stable' | 'preview';
+  licenseKey?: string;
+  colorScheme?: 'light' | 'dark' | 'no-preference';
+  launchOptions?: SafeLaunchOptions;
   extensionPaths?: string[];
   humanize?: boolean;
   humanPreset?: 'default' | 'careful';
@@ -138,7 +147,10 @@ export class BrowserManager {
   private nextInitScriptId = 1;
   private navigatorSettings: { timezone?: string; locale?: string; userAgent?: string } = {};
   private readonly pageEmulation = new WeakMap<Page, CDPSession>();
-  private isolatedWindowOptions: Parameters<typeof launchContext>[0] | undefined;
+  private isolatedWindowOptions: LaunchContextOptions | undefined;
+  private selectedExecutable?: string;
+  private preparedProxy?: Awaited<ReturnType<typeof prepareProxy>>;
+  private stockLocaleSettings: { timezone?: string; locale?: string } = {};
   private streamUrl: string | null = null;
 
   // ── Query state ─────────────────────────────────────────────────────────
@@ -170,27 +182,40 @@ export class BrowserManager {
     if (options.caCert && options.clearCaCert) {
       throw new Error('Cannot use --ca-cert with --no-ca-cert');
     }
-    if (options.caCert && options.profile) {
+    if (options.profile && options.userDataDir) throw new Error('Choose either a named profile or a user data directory.');
+    if (options.caCert && (options.profile || options.userDataDir)) {
       throw new Error('--ca-cert cannot be combined with --profile because isolated CA trust changes the profile NSS environment');
     }
     if (options.caCert && options.ignoreHTTPSErrors) {
       throw new Error('--ca-cert cannot be combined with --ignore-https-errors');
     }
-    if (options.args?.some(arg => arg.split('=')[0] === '--no-sandbox')) {
-      throw new Error('Cannot launch Chromium with --no-sandbox.');
-    }
+    validateSandboxArgs(options.args);
     if (this.isLaunched()) {
       await this.close({ preserveLaunchOptions: true });
     }
 
     let preparedCATrust: PreparedCATrust | null = null;
+    let preparedProxy: Awaited<ReturnType<typeof prepareProxy>>;
     try {
       preparedCATrust = options.caCert ? await prepareCATrust(options.caCert) : null;
-      const executablePath = resolveBrowserExecutable(options.executablePath);
-      assertPatchedChromium(executablePath);
-      const userDataDir = options.profile ? ensureProfileDir(options.profile) : undefined;
+      const explicitExecutable = options.executablePath ?? process.env.CLOAK_AGENT_EXECUTABLE_PATH ?? process.env.CLOAKBROWSER_BINARY_PATH;
+      const executablePath = resolveBrowserExecutable(explicitExecutable);
+      const version = readBrowserVersionOutput(executablePath);
+      assertPatchedChromium(executablePath, parseChromiumVersion(version));
+      const versionPin = options.browserVersion ?? process.env.CLOAKBROWSER_VERSION;
+      const channel = options.releaseChannel ?? process.env.CLOAKBROWSER_RELEASE_CHANNEL;
+      if (channel && channel !== 'stable' && channel !== 'preview') throw new Error('Invalid CloakBrowser release channel.');
+      if (channel === 'preview' && !explicitExecutable) throw new Error('Preview requires an installed executable path.');
+      if (versionPin && version.match(/\d+(?:\.\d+){3,4}/)?.[0] !== versionPin) {
+        throw new Error(`Installed Chromium does not match the requested version ${versionPin}.`);
+      }
+      const userDataDir = options.userDataDir ?? (options.profile ? ensureProfileDir(options.profile) : undefined);
+      if (options.userDataDir) await mkdir(options.userDataDir, { recursive: true, mode: 0o700 });
+      preparedProxy = await prepareProxy(proxyFromEnvironment(options.proxy));
+      const stock = /^Google Chrome\b/i.test(version) || process.platform === 'win32' && !explicitExecutable;
+      this.stockLocaleSettings = stock ? { timezone: options.timezone, locale: options.locale } : {};
       const args = buildStealthArgs(options);
-      if (!args.some(arg => arg.split('=')[0] === '--fingerprint')) {
+      if (options.stealthArgs !== false && !args.some(arg => arg.split('=')[0] === '--fingerprint')) {
         args.unshift(fingerprintSeedArg(userDataDir));
       }
       if (options.webmcp) {
@@ -222,22 +247,24 @@ export class BrowserManager {
       // stealthArgs: false drops CloakBrowser's default --no-sandbox; buildStealthArgs
       // and the seed above supply the fingerprint flags instead. CLOAKBROWSER_BINARY_PATH
       // stops CloakBrowser from downloading its own (unpatched) Chromium.
-      process.env.CLOAKBROWSER_BINARY_PATH = executablePath;
-      const baseOptions: NonNullable<Parameters<typeof launchContext>[0]> = {
+      const baseOptions: LaunchContextOptions = {
         headless: options.headless ?? true,
         args,
         stealthArgs: false,
         locale: options.locale,
         timezone: options.timezone,
         userAgent: options.userAgent,
-        proxy: options.proxy,
+        proxy: preparedProxy?.proxy,
         geoip: options.geoip,
+        colorScheme: options.colorScheme,
+        licenseKey: options.licenseKey,
         extensionPaths: options.extensionPaths,
         humanize: options.humanize,
         humanPreset: options.humanPreset,
         humanConfig: options.humanConfig,
         contextOptions,
         launchOptions: {
+          ...options.launchOptions,
           executablePath, chromiumSandbox: true,
           ignoreDefaultArgs: [
             // Keep CloakBrowser 0.8's ignored defaults and let Chromium throttle background tabs.
@@ -247,22 +274,20 @@ export class BrowserManager {
           ...(launchEnv ? { env: launchEnv } : {}),
         },
       };
-
-      if (userDataDir) {
-        this.isPersistentContext = true;
-        const context = await launchPersistentContext({
-          ...baseOptions,
-          userDataDir,
-        } as any);
-        this.contexts.push(context);
-        const page = context.pages()[0] ?? await context.newPage();
-        this.registerPage(page);
-      } else {
-        const context = await launchContext(baseOptions as any);
-        this.contexts.push(context);
-        const page = await context.newPage();
-        this.registerPage(page);
+      if (stock && options.geoip) {
+        const geoip = await resolveStockGeoip(executablePath, baseOptions);
+        baseOptions.args = geoip.args;
+        baseOptions.geoip = false;
+        this.stockLocaleSettings = {
+          timezone: options.timezone ?? geoip.timezone,
+          locale: options.locale ?? geoip.locale,
+        };
       }
+
+      this.isPersistentContext = !!userDataDir;
+      const context = await openCloakContext(executablePath, baseOptions, userDataDir);
+      this.contexts.push(context);
+      this.registerPage(context.pages()[0] ?? await context.newPage());
 
       for (const context of this.contexts) {
         await this.applyInitScripts(context);
@@ -274,10 +299,13 @@ export class BrowserManager {
       if (options.storageState) await loadBrowserState(this.getPage(), { path: options.storageState });
       const { storageState: _state, ...isolatedContextOptions } = contextOptions;
       this.isolatedWindowOptions = { ...baseOptions, contextOptions: isolatedContextOptions };
+      this.selectedExecutable = executablePath;
+      this.preparedProxy = preparedProxy;
       this.preparedCATrust = preparedCATrust;
       this.lastLaunchOptions = { ...options, clearCaCert: undefined };
     } catch (error) {
       if (this.contexts.length > 0) await this.close({ preserveLaunchOptions: true }).catch(() => {});
+      await preparedProxy?.close().catch(() => {});
       await preparedCATrust?.cleanup();
       throw error;
     }
@@ -344,7 +372,7 @@ export class BrowserManager {
     await this.tabLifecycle.initialize(page);
     if (this.viewportSettings) await this.applyViewport(page, this.viewportSettings);
     if (this.mediaEmulation) await page.emulateMedia(this.mediaEmulation);
-    await this.applyNavigatorSettings(page, this.navigatorSettings);
+    await this.applyNavigatorSettings(page, { ...this.stockLocaleSettings, ...this.navigatorSettings });
   }
 
   private async applyInitScripts(context: BrowserContext) {
@@ -374,7 +402,7 @@ export class BrowserManager {
   }
 
   private async applyNavigatorSettings(page: Page, settings: typeof this.navigatorSettings) {
-    if (!Object.keys(settings).length) return;
+    if (!settings.timezone && !settings.locale && !settings.userAgent) return;
     const session = await this.pageCDP(page);
     if (settings.timezone) await session.send('Emulation.setTimezoneOverride', { timezoneId: settings.timezone });
     if (settings.locale) await session.send('Emulation.setLocaleOverride', { locale: settings.locale });
@@ -386,7 +414,7 @@ export class BrowserManager {
 
   async setNavigatorSettings(settings: typeof this.navigatorSettings) {
     const next = { ...this.navigatorSettings, ...settings };
-    await this.applyNavigatorSettings(this.getPage(), next);
+    await this.applyNavigatorSettings(this.getPage(), { ...this.stockLocaleSettings, ...next });
     this.navigatorSettings = next;
   }
 
@@ -593,9 +621,9 @@ export class BrowserManager {
   }
 
   async newWindow(viewport?: { width: number; height: number }) {
-    if (!this.isolatedWindowOptions) throw new Error('No browser available. Call launch() first.');
+    if (!this.isolatedWindowOptions || !this.selectedExecutable) throw new Error('No browser available. Call launch() first.');
     const options = this.isolatedWindowOptions;
-    const context = await launchContext({ ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
+    const context = await openCloakContext(this.selectedExecutable, { ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
       await this.applyContextPermissions(context);
       await this.applyInitScripts(context);
@@ -1021,6 +1049,10 @@ export class BrowserManager {
         // ignore
       }
     }
+    let proxyError: unknown;
+    try { await this.preparedProxy?.close(); } catch (error) { proxyError = error; }
+    this.preparedProxy = undefined;
+    this.selectedExecutable = undefined;
     await this.preparedCATrust?.cleanup();
     this.preparedCATrust = null;
 
@@ -1053,5 +1085,6 @@ export class BrowserManager {
       this.navigatorSettings = {};
     }
     if (streamError) throw streamError;
+    if (proxyError) throw proxyError;
   }
 }

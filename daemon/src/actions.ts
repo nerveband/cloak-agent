@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { PNG } from 'pngjs';
 import type { Page, Frame, BrowserContext, Locator } from 'playwright-core';
 import { devices } from 'playwright-core';
+import { validateLicense } from 'cloakbrowser';
 
 import type { Command, Response } from './protocol.js';
 import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchemas } from './protocol.js';
@@ -18,7 +19,8 @@ import { listProfiles, ensureProfileDir } from './stealth.js';
 import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
 import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
-import { buildLaunchOptions } from './launch-options.js';
+import { buildLaunchOptions, readLicenseFile } from './launch-options.js';
+import { compareChromiumVersions, MIN_CHROMIUM_VERSION, readChromiumVersion, resolveBrowserExecutable } from './browser-runtime.js';
 import { runWebMCP, WebMCPInvocations } from './webmcp.js';
 import { executeStateFileAction, statePath } from './state-files.js';
 import { configureRestore, saveAutomaticRestore } from './automatic-restore.js';
@@ -108,7 +110,7 @@ export async function executeCommand(
 
   try {
     if (browser.isLaunched() && !command.dryRun) {
-      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list',
+      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list', 'stealth_binary', 'stealth_license',
         'state_list', 'state_show', 'state_clear', 'state_clean', 'state_rename'].includes(command.action)) {
         const previousURL = browser.getPage().url();
         await saveAutomaticRestore(browser);
@@ -184,23 +186,19 @@ export async function executeCommand(
           );
         }
         const previousOptions = command.relaunch ? browser.getLastLaunchOptions() ?? {} : {};
+        const options = await buildLaunchOptions(command);
         if (browser.isLaunched()) await saveAutomaticRestore(browser);
-        await browser.launch({ ...previousOptions, ...buildLaunchOptions(command) });
+        await browser.launch({ ...previousOptions, ...options });
         await configureRestore(browser, command.restore);
 
         // If a URL was provided, navigate to it after launch
-        if (command.url) {
-          try {
-            const page = browser.getPage();
-            await page.goto(command.url, { waitUntil: 'domcontentloaded' });
-          } catch {
-            // best-effort — the page may already be at the URL
-          }
-        }
+        const page = browser.getPage();
+        if (command.url) await page.goto(command.url, { waitUntil: command.waitUntil ?? 'domcontentloaded' });
 
         return successResponse(id, {
           launched: true,
-          url: command.url ?? 'about:blank',
+          url: page.url(),
+          ...(command.url ? { title: await page.title() } : {}),
         });
       }
 
@@ -1844,6 +1842,26 @@ export async function executeCommand(
       // =====================================================================
       // Cloak-Agent exclusive
       // =====================================================================
+
+      case 'stealth_binary': {
+        if (command.dryRun) return dryRun(id, 'Check installed Chromium version');
+        const executable = resolveBrowserExecutable(command.executablePath ?? browser.getLastLaunchOptions()?.executablePath ??
+          process.env.CLOAK_AGENT_EXECUTABLE_PATH ?? process.env.CLOAKBROWSER_BINARY_PATH);
+        const version = readChromiumVersion(executable);
+        return successResponse(id, {
+          executable, version, minimumVersion: MIN_CHROMIUM_VERSION,
+          eligible: version !== null && compareChromiumVersions(version, MIN_CHROMIUM_VERSION) >= 0,
+        });
+      }
+
+      case 'stealth_license': {
+        if (command.dryRun) return dryRun(id, 'Validate the configured CloakBrowser Pro license');
+        const key = command.licenseFile ? await readLicenseFile(command.licenseFile) : process.env.CLOAKBROWSER_LICENSE_KEY;
+        if (!key) throw new Error('Set CLOAKBROWSER_LICENSE_KEY or pass --license-file.');
+        const info = await validateLicense(key);
+        if (!info) throw new Error('CloakBrowser could not validate the configured license.');
+        return successResponse(id, info);
+      }
 
       case 'stealth_status': {
         if (command.dryRun) {

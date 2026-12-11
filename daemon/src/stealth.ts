@@ -1,6 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { getDefaultStealthArgs } from 'cloakbrowser';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -10,6 +11,7 @@ export interface StealthOptions {
   gpuVendor?: string;
   gpuRenderer?: string;
   args?: string[];
+  stealthArgs?: boolean;
 }
 
 export interface StealthConfig {
@@ -59,13 +61,15 @@ export function getDefaultStealthConfig(): StealthConfig {
 export function buildStealthArgs(options: StealthOptions): string[] {
   const args: string[] = [];
 
-  const platform = options.platform ?? getDefaultFingerprintPlatform();
+  const wrapperDefaults = options.stealthArgs === true ? getDefaultStealthArgs() : [];
+  const wrapperPlatform = wrapperDefaults.find(arg => arg.startsWith('--fingerprint-platform='))?.split('=')[1];
+  const platform = options.platform ?? wrapperPlatform ?? getDefaultFingerprintPlatform();
   const hasRawPlatform = options.args?.some((arg) => argKey(arg) === '--fingerprint-platform') ?? false;
 
   if (options.fingerprintSeed !== undefined) {
     args.push(`--fingerprint=${options.fingerprintSeed}`);
   }
-  if (options.platform || !hasRawPlatform) {
+  if (options.platform || (!hasRawPlatform && options.stealthArgs !== false)) {
     args.push(`--fingerprint-platform=${platform}`);
   }
   if (options.gpuVendor) {

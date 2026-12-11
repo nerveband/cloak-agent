@@ -57,17 +57,31 @@ const launch = z.object({
   headless: z.boolean().optional(),
   enable: enabledFeatures,
   url: z.string().optional(),
+  waitUntil: waitUntilEnum,
   // CloakBrowser stealth options
   geoip: z.boolean().optional(),
+  stealthArgs: z.boolean().optional(),
   extensionPaths: z.array(z.string()).optional(),
   fingerprintSeed: z.number().optional(),
   timezone: z.string().optional(),
+  timezoneId: z.string().optional(),
   locale: z.string().optional(),
   platform: z.enum(['windows', 'macos', 'linux']).optional(),
   gpuVendor: z.string().optional(),
   gpuRenderer: z.string().optional(),
   proxy: proxySchema.optional(),
+  proxyBypass: z.string().optional(),
   profile: z.string().optional(),
+  userDataDir: z.string().min(1).optional(),
+  licenseKey: z.string().min(1).optional(),
+  licenseFile: z.string().min(1).optional(),
+  browserVersion: z.string().regex(/^\d+(?:\.\d+){3,4}$/).optional(),
+  releaseChannel: z.enum(['stable', 'preview']).optional(),
+  colorScheme: z.enum(['light', 'dark', 'no-preference']).optional(),
+  launchOptions: z.strictObject({
+    timeout: z.number().nonnegative().optional(), slowMo: z.number().nonnegative().optional(),
+    handleSIGINT: z.boolean().optional(), handleSIGTERM: z.boolean().optional(), handleSIGHUP: z.boolean().optional(),
+  }).optional(),
   humanize: z.boolean().optional(),
   humanPreset: z.enum(['default', 'careful']).optional(),
   humanConfig: looseRecord.optional(),
@@ -356,6 +370,8 @@ const runtime_status = z.object({ ...base, action: z.literal('runtime_status') }
 
 // --- Cloak-Agent exclusive ---
 const stealth_status = z.object({ ...base, action: z.literal('stealth_status') });
+const stealth_binary = z.object({ ...base, action: z.literal('stealth_binary'), executablePath: z.string().optional() });
+const stealth_license = z.object({ ...base, action: z.literal('stealth_license'), licenseFile: z.string().optional() });
 const fingerprint_rotate = z.object({ ...base, action: z.literal('fingerprint_rotate'), seed: z.number().optional() });
 const profile_create = z.object({ ...base, action: z.literal('profile_create'), name: z.string() });
 const profile_list = z.object({ ...base, action: z.literal('profile_list') });
@@ -488,7 +504,7 @@ const allSchemas = [
   schema, runtime_status,
   webmcp_list, webmcp_call,
   // Cloak-Agent exclusive
-  stealth_status, fingerprint_rotate, profile_create, profile_list,
+  stealth_status, stealth_binary, stealth_license, fingerprint_rotate, profile_create, profile_list,
 ] as const;
 
 export const CommandSchema = z.discriminatedUnion('action', [...allSchemas]);

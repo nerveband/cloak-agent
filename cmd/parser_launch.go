@@ -22,16 +22,54 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 			}
 		case "--headed":
 			m["headless"] = false
+		case "--headless":
+			m["headless"] = true
+		case "--no-stealth-args":
+			m["stealthArgs"] = false
+		case "--stealth-args":
+			m["stealthArgs"] = true
+		case "--no-humanize":
+			m["humanize"] = false
+		case "--no-geoip":
+			m["geoip"] = false
+		case "--user-data-dir", "--browser-version", "--release-channel", "--color-scheme",
+			"--license-file", "--proxy-bypass", "--wait", "--wait-until", "--timezone-id":
+			flag := rest[i]
+			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+				return nil, fmt.Errorf("%s requires a value", flag)
+			}
+			field := map[string]string{
+				"--user-data-dir": "userDataDir", "--browser-version": "browserVersion",
+				"--release-channel": "releaseChannel", "--color-scheme": "colorScheme",
+				"--license-file": "licenseFile", "--proxy-bypass": "proxyBypass",
+				"--wait": "waitUntil", "--wait-until": "waitUntil", "--timezone-id": "timezone",
+			}[flag]
+			i++
+			m[field] = rest[i]
+		case "--launch-options":
+			if i+1 == len(rest) {
+				return nil, fmt.Errorf("--launch-options requires a JSON object")
+			}
+			i++
+			var options map[string]interface{}
+			if err := json.Unmarshal([]byte(rest[i]), &options); err != nil || options == nil {
+				return nil, fmt.Errorf("--launch-options requires a JSON object")
+			}
+			m["launchOptions"] = options
 		case "--profile":
 			if i+1 < len(rest) {
 				m["profile"] = rest[i+1]
 				i++
 			}
 		case "--proxy":
-			if i+1 < len(rest) {
-				m["proxy"] = rest[i+1]
-				i++
+			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+				return nil, fmt.Errorf("--proxy requires a server address")
 			}
+			i++
+			if strings.Contains(rest[i], "@") {
+				return nil, fmt.Errorf("pass proxy credentials via the daemon environment or private JSON input")
+			}
+			m["proxy"] = rest[i]
 		case "--timezone":
 			if i+1 < len(rest) {
 				m["timezone"] = rest[i+1]
@@ -133,8 +171,10 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 				addLaunchArg(m, strings.TrimPrefix(rest[i], "--arg="))
 			} else if strings.HasPrefix(rest[i], "--") {
 				return nil, fmt.Errorf("unknown launch option: %s", rest[i])
-			} else {
+			} else if m["url"] == nil {
 				m["url"] = rest[i]
+			} else {
+				return nil, fmt.Errorf("launch accepts at most one URL")
 			}
 		}
 	}

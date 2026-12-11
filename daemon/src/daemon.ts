@@ -164,6 +164,7 @@ function looksLikeHTTP(data: Buffer): boolean {
 // ---------------------------------------------------------------------------
 
 const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status',
+  'stealth_binary', 'stealth_license',
   'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop',
   'flow_list', 'flow_steps', 'flow_save', 'session_info', 'stream_enable', 'stream_disable', 'stream_status', 'webmcp_cancel', 'webmcp_result',
   'auth_save', 'auth_list', 'auth_show', 'auth_delete', 'credentials_set', 'credentials_get', 'credentials_list', 'credentials_delete']);

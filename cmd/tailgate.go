@@ -759,7 +759,7 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 	// Execute. Every other browser action must be preceded by a route-aware
 	// launch/recovery check, including snapshot/click/evaluate after a daemon
 	// restart.
-	if action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" {
+	if action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
 		return nil
 	}
 	profile, _ := command["profile"].(string)
@@ -799,8 +799,11 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 		}
 	}
 	if action == "launch" {
-		if existingProxy, exists := command["proxy"]; exists && existingProxy != nil {
+		if command["proxy"] != nil || command["proxyBypass"] != nil {
 			return fmt.Errorf("tailgate owns the browser proxy; remove --proxy or use direct mode")
+		}
+		if command["userDataDir"] != nil {
+			return fmt.Errorf("tailgate requires a named profile; use --user-data-dir in direct mode")
 		}
 	}
 	var err error
@@ -821,7 +824,7 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 	// the next command instead of silently using a dead proxy.
 	tunnelReplaced := state.BrowserPort != state.Port
 	proxy := fmt.Sprintf("socks5://127.0.0.1:%d", state.Port)
-	proxyConfig := map[string]interface{}{"server": proxy, "bypass": "<-loopback>"}
+	proxyConfig := map[string]interface{}{"server": proxy, "bypass": "<-loopback>", "username": "", "password": ""}
 	originalProfile := profile
 	profile = isolatedTailgateProfile(flags.Session, name, profile)
 	if action == "launch" {
@@ -921,7 +924,7 @@ func commitDirectLaunchProfile(session, profile string) error {
 }
 
 func ensureDirectProfileLaunch(session string, flags GlobalFlags, action string) error {
-	if action == "launch" || action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" {
+	if action == "launch" || action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
 		return nil
 	}
 	profile, err := readDirectLaunchProfile(session)
