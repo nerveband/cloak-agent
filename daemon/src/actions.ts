@@ -20,7 +20,7 @@ import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js'
 import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
 import { buildLaunchOptions, readLicenseFile } from './launch-options.js';
-import { compareChromiumVersions, MIN_CHROMIUM_VERSION, readChromiumVersion, resolveBrowserExecutable } from './browser-runtime.js';
+import { resolveCloakBrowser } from './browser-runtime.js';
 import { runWebMCP, WebMCPInvocations } from './webmcp.js';
 import { executeStateFileAction, statePath } from './state-files.js';
 import { configureRestore, saveAutomaticRestore } from './automatic-restore.js';
@@ -1849,13 +1849,8 @@ export async function executeCommand(
 
       case 'stealth_binary': {
         if (command.dryRun) return dryRun(id, 'Check installed Chromium version');
-        const executable = resolveBrowserExecutable(command.executablePath ?? browser.getLastLaunchOptions()?.executablePath ??
-          process.env.CLOAK_AGENT_EXECUTABLE_PATH ?? process.env.CLOAKBROWSER_BINARY_PATH);
-        const version = readChromiumVersion(executable);
-        return successResponse(id, {
-          executable, version, minimumVersion: MIN_CHROMIUM_VERSION,
-          eligible: version !== null && compareChromiumVersions(version, MIN_CHROMIUM_VERSION) >= 0,
-        });
+        const selection = command.executablePath ? undefined : browser.getBrowserIdentity();
+        return successResponse(id, selection ?? resolveCloakBrowser(command.executablePath));
       }
 
       case 'stealth_license': {
@@ -1911,6 +1906,7 @@ export async function executeCommand(
 
         return successResponse(id, {
           url: 'https://bot.sannysoft.com',
+          browser: browser.getBrowserIdentity(),
           summary: { total, passed, failed },
           tests: results,
         });

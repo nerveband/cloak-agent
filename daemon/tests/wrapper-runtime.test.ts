@@ -21,11 +21,10 @@ describe('CloakBrowser launch contract', () => {
     vi.unstubAllEnvs();
   });
 
-  it('rejects unsafe launch overrides and requires local preview builds', async () => {
+  it('rejects unsafe launch overrides and unavailable local build pins', async () => {
     expect(parse({ launchOptions: { chromiumSandbox: false } }).ok).toBe(false);
     expect(await launch({ args: ['--no-sandbox'] })).toMatchObject({ ok: false, error: expect.stringContaining('--no-sandbox') });
-    expect(await launch({ releaseChannel: 'preview' })).toMatchObject({ ok: false, error: expect.stringContaining('installed executable') });
-    expect(await launch({ browserVersion: '1.2.3.4' })).toMatchObject({ ok: false, error: expect.stringContaining('does not match') });
+    expect(await launch({ browserVersion: '1.2.3.4' })).toMatchObject({ ok: false, error: expect.stringMatching(/not installed|does not match|older than/) });
     const binary = parseCommand('{"id":"binary","action":"stealth_binary"}');
     if (!binary.ok) throw new Error(binary.error);
     expect(await executeCommand(browser, binary.command)).toMatchObject({ ok: true, data: { eligible: true } });

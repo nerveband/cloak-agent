@@ -33,7 +33,7 @@ export async function prepareProxy(proxy?: LaunchProxy, domains?: string[]) {
     return { proxy: { server: url.origin, bypass: settings?.bypass }, close: async () => {} };
   }
   // The wrapper normally puts native proxy credentials in Chromium flags.
-  // Forward locally so stock Chrome and Playwright's request client share the
+  // Forward locally so CloakBrowser and Playwright's request client share the
   // proxy and credentials remain in the daemon process.
   const relay = new Server({
     host: '127.0.0.1', port: 0,

@@ -23,7 +23,10 @@ Two processes, one job:
 1. **Go CLI** (this binary) — parses your command, sends JSON over a Unix socket, prints the response. Sub-millisecond overhead.
 2. **Node.js daemon** (runs in background) — manages the stealth Chromium browser via Playwright. Starts automatically on first command, stays alive between commands.
 
-The daemon drives the installed Google Chrome with its sandbox on, through CloakBrowser's Playwright wrapper. It never downloads a browser, and it refuses any Chromium older than `159.0.8154.58` (the December 8 Chrome Stable update with fixes for CVE-2026-147933 and other vulnerabilities). To use CloakBrowser's source-patched stealth Chromium, pass `--executable-path` (or `CLOAK_AGENT_EXECUTABLE_PATH`) to a CloakBrowser build at or above that version; its fingerprint flags (GPU, screen size, hardware profile, timezone) then apply at the binary level. Stock Chrome ignores them.
+The daemon runs a locally installed CloakBrowser Pro Chromium with its sandbox enabled.
+It reads the vendor cache for the selected channel or version. An explicit
+`--executable-path` or `CLOAK_AGENT_EXECUTABLE_PATH` must point to an installed
+CloakBrowser build. Launch fails if the vendor binary is missing or unsupported.
 
 ## Install
 
@@ -51,7 +54,7 @@ make install
 ./cloak-agent install
 ```
 
-Source installs copy the binary and daemon to `~/.cloak-agent/`, install daemon production dependencies, and expose `cloak-agent` through an existing writable PATH directory when possible. If no writable PATH directory exists, the installer links to `~/.local/bin` and prints the PATH line only when needed. Installed-layout installs run the same daemon/bootstrap steps in place. No browser is downloaded; install Google Chrome separately.
+Source installs copy the binary and daemon to `~/.cloak-agent/`, install daemon production dependencies, and expose `cloak-agent` through an existing writable PATH directory when possible. If no writable PATH directory exists, the installer links to `~/.local/bin` and prints the PATH line only when needed. Installed-layout installs run the same daemon/bootstrap steps in place. The CLI installer leaves the browser cache alone. Install the licensed vendor build separately with the official `cloakbrowser install` command.
 
 Release archives bundle the Go CLI with the compiled daemon and its locked npm
 manifests. Keep the executable and `daemon/` directory together, then run
@@ -85,22 +88,20 @@ Current runtime baseline (locked in `daemon/package-lock.json`):
   lookup uses `mmdb-lib` `3.0.5` and `socks-proxy-agent` `10.1.0`.
 - `ws` `8.23.2` for the optional CDP-backed local viewport stream server.
 
-As of 2026-12-10, the latest CloakBrowser release is the Pro build
-`158.0.8127.36.1`, below the `159.0.8154.58` floor. Use a current Stable
-Google Chrome. WebMCP availability depends on the installed browser.
+The minimum supported vendor release is CloakBrowser Pro `158.0.8127.36.1`.
+Check the CloakBrowser release notes for its security fixes. WebMCP availability
+depends on the installed vendor build.
 
 CloakBrowser 0.8.0 sizes the browser window instead of emulating a viewport.
 The CLI's `--viewport WxH` flag now sets the window size. An explicit
 `--arg --window-size=W,H` takes precedence.
 
-Use `cloak-agent stealth binary` to check the installed Chromium against the
-security floor. `--browser-version` pins the reported version locally, and
-`--release-channel preview` requires an explicit installed executable.
+Use `cloak-agent stealth binary` to report the selected engine, installed build,
+and supported version floor. `--browser-version` pins an installed vendor build.
+`--release-channel preview` selects the vendor's installed preview cache.
 `--user-data-dir` uses an existing or new dedicated Chromium profile directory.
 `--no-stealth-args` skips the default fingerprint seed and platform flags.
-Stock Chrome applies locale and time zone through Chromium emulation. Binary
-fingerprint patches require an eligible CloakBrowser build. For CloakBrowser
-Pro, set `CLOAKBROWSER_LICENSE_KEY` in the daemon environment or use
+For CloakBrowser Pro, set `CLOAKBROWSER_LICENSE_KEY` in the daemon environment or use
 `--license-file` with an owner-only file. `cloak-agent stealth license` checks
 the key with CloakBrowser's service.
 
@@ -329,7 +330,7 @@ metadata and counts. For a long-lived Chromium profile, launch with the same
 ### Launch / daemon lifecycle
 
 In an active Chromium session, `cloak-agent inspect` opens the bundled Chrome DevTools
-frontend for the current page. Its loopback server works with headed and headless sessions.
+frontend supplied by Chromium for the current page. Its loopback server works with headed and headless sessions.
 Use `inspect --no-open` to get the URL without opening a desktop browser. Running
 `inspect` again replaces the previous endpoint, and closing the session shuts it down.
 Sessions with active action or domain restrictions deny unrestricted DevTools access.
@@ -384,7 +385,10 @@ For authentication, supply `CLOAK_AGENT_PROXY_USERNAME` and
 a `proxy` object with `server`, `username`, `password`, and optional `bypass`
 via private JSON input. The daemon relays authenticated HTTP(S) and SOCKS
 through a loopback proxy. Use `--geoip` to request an egress IP lookup, or set
-`--timezone` and `--locale` explicitly. Tailgate configures its own proxy.
+`--timezone` and `--locale` explicitly. Tailgate configures its own proxy. Proxied sessions force Chromium's proxy-safe
+WebRTC policy and disable page access to WebRTC peer connections and WebTransport.
+Headless launch uses the selected browser major in the user agent and strips
+headless markers from explicit user-agent and UA client-hint overrides.
 
 ### Updates
 
@@ -574,7 +578,7 @@ JSON errors include `code`, `message`, `hint`, and `retryable`.
 - Daemon startup failure: run `cloak-agent --output json daemon status` and `cloak-agent --output json daemon logs` to inspect the socket path, pid file, and latest log output.
 - Install/runtime mismatch: run `cloak-agent --output json doctor`.
 - Runtime uncertainty: `doctor` includes daemon runtime proof when available, including active page, tabs, and context count.
-- Browser missing or refused: install or update Google Chrome, or pass `--executable-path` to a Chromium build at or above `159.0.8154.58`.
+- Browser missing or refused: install the current licensed CloakBrowser vendor build, then run `cloak-agent stealth binary`.
 - Working from a source checkout: the repo-built `./cloak-agent` now resolves `daemon/dist/daemon.js` from the checkout itself, so smoke tests and local development use the current code instead of an older installed daemon copy.
 - Viewport stream clients can read the local WebSocket port from `cloak-agent --output json doctor` (`streamPort`) or `~/.cloak-agent/<session>.stream`.
 
@@ -664,7 +668,7 @@ More detail: [docs/architecture.md](docs/architecture.md)
 make test
 ```
 
-This runs both Go tests and daemon TypeScript tests, including integration tests with a real Google Chrome launch.
+This runs both Go tests and daemon TypeScript tests, including integration tests with the licensed CloakBrowser runtime. Install it before running the full suite. Use `npm --prefix daemon test -- --project unit` for the browser-independent tests. CI runs the licensed Linux browser suite when the repository has `CLOAKBROWSER_CI_ENABLED` enabled and a `CLOAKBROWSER_LICENSE_KEY` secret.
 
 ## Project structure
 

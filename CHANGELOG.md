@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Require the installed CloakBrowser Pro Chromium and reject stock Chrome.
+  Use the vendor's 158.0.8127.36.1 release as the supported baseline.
+- Enforce proxy-safe WebRTC settings, disable page peer connections on proxied
+  sessions, and remove HeadlessChrome markers from headless UA overrides.
+
 - Add namespace isolation, domain allowlists, action policies and confirmations,
   and browser output boundaries and limits. Recover safety settings after a
   daemon restart.
@@ -45,9 +50,7 @@
   held modifiers for `click` and `dblclick`.
 
 - Raise the Chromium floor to 159.0.8154.58 for the December 8 Chrome Stable
-  security update, including CVE-2026-147933. System Chrome continues to run
-  with its sandbox enabled. The current CloakBrowser Pro build, 158.0.8127.36.1,
-  falls below the floor.
+  security update, including CVE-2026-147933, in the former stock Chrome runtime.
 - Upgrade CloakBrowser to 0.8.0, Playwright Core to 1.65.2, ws to 8.23.2,
   tar to 8.1.7, Vitest to 5.1.2, and Node 22 types to 22.20.8. Translate
   viewport options to browser window dimensions for CloakBrowser 0.8.0.

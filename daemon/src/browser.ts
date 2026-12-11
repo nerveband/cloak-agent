@@ -3,15 +3,16 @@
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Response as BrowserResponse, Disposable } from 'playwright-core';
 import type { LaunchContextOptions } from 'cloakbrowser';
 import { mkdir } from 'node:fs/promises';
-import { buildStealthArgs, ensureProfileDir } from './stealth.js';
-import { assertPatchedChromium, fingerprintSeedArg, parseChromiumVersion, readBrowserVersionOutput, resolveBrowserExecutable } from './browser-runtime.js';
+import { buildStealthArgs, ensureProfileDir, getDefaultFingerprintPlatform } from './stealth.js';
+import { fingerprintSeedArg, resolveCloakBrowser } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
 import { installReactDevTools } from './browser-diagnostics.js';
 import { loadBrowserState } from './browser-state.js';
-import { openCloakContext, resolveStockGeoip, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
+import { openCloakContext, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
 import { prepareProxy, proxyFromEnvironment } from './launch-proxy.js';
 import { assertDomain } from './domain-policy.js';
+import { browserPrivacyArgs, headlessUserAgent, protectPeerConnections, sanitizeBrowserIdentity, sanitizeIdentityHeaders, verifyHeadlessIdentity } from './browser-privacy.js';
 import { InspectServer, showDevTools } from './inspect-server.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import type { StealthOptions } from './stealth.js';
@@ -156,7 +157,8 @@ export class BrowserManager {
   private selectedExecutable?: string;
   private inspection?: InspectServer;
   private preparedProxy?: Awaited<ReturnType<typeof prepareProxy>>;
-  private stockLocaleSettings: { timezone?: string; locale?: string } = {};
+  private browserIdentity?: ReturnType<typeof resolveCloakBrowser>;
+  private peerConnectionsRestricted = false;
   private streamUrl: string | null = null;
   allowedDomains?: string[];
 
@@ -187,7 +189,9 @@ export class BrowserManager {
 
   async launch(options: BrowserLaunchOptions = {}): Promise<void> {
     const domains = options.allowedDomains ?? this.allowedDomains;
-    const proxy = proxyFromEnvironment(options.proxy);
+    const { viewport: contextViewport, proxy: contextProxy, ...rawContextOptions } = options.contextOptions ?? {};
+    if (options.proxy && contextProxy) throw new Error('Specify a single browser proxy.');
+    const proxy = proxyFromEnvironment(options.proxy ?? contextProxy);
     if (domains && (options.profile || options.userDataDir || options.storageState || options.args?.length ||
       options.extensionPaths?.length || options.initScripts?.length || options.geoip || options.contextOptions?.storageState ||
       (typeof proxy === 'object' && proxy?.bypass))) {
@@ -212,24 +216,24 @@ export class BrowserManager {
     let preparedProxy: Awaited<ReturnType<typeof prepareProxy>>;
     try {
       preparedCATrust = options.caCert ? await prepareCATrust(options.caCert) : null;
-      const explicitExecutable = options.executablePath ?? process.env.CLOAK_AGENT_EXECUTABLE_PATH ?? process.env.CLOAKBROWSER_BINARY_PATH;
-      const executablePath = resolveBrowserExecutable(explicitExecutable);
-      const version = readBrowserVersionOutput(executablePath);
-      assertPatchedChromium(executablePath, parseChromiumVersion(version));
-      const versionPin = options.browserVersion ?? process.env.CLOAKBROWSER_VERSION;
-      const channel = options.releaseChannel ?? process.env.CLOAKBROWSER_RELEASE_CHANNEL;
-      if (channel && channel !== 'stable' && channel !== 'preview') throw new Error('Invalid CloakBrowser release channel.');
-      if (channel === 'preview' && !explicitExecutable) throw new Error('Preview requires an installed executable path.');
-      if (versionPin && version.match(/\d+(?:\.\d+){3,4}/)?.[0] !== versionPin) {
-        throw new Error(`Installed Chromium does not match the requested version ${versionPin}.`);
-      }
+      const identity = resolveCloakBrowser(options.executablePath, options.browserVersion, options.releaseChannel);
+      const { executable: executablePath, version } = identity;
       const userDataDir = options.userDataDir ?? (options.profile ? ensureProfileDir(options.profile) : undefined);
       if (options.userDataDir) await mkdir(options.userDataDir, { recursive: true, mode: 0o700 });
+      const restrictPeers = !!(proxy || domains);
+      const args = browserPrivacyArgs(buildStealthArgs(options), restrictPeers);
+      if (domains) args.push('--disable-background-networking');
+      const headless = options.headless ?? true;
+      const rawUserAgent = args.find(arg => arg.startsWith('--user-agent='))?.slice('--user-agent='.length);
+      if (headless) {
+        const persona = args.find(arg => arg.startsWith('--fingerprint-platform='))?.split('=')[1];
+        const platform = persona === 'macos' || persona === 'windows' || persona === 'linux' ? persona : getDefaultFingerprintPlatform();
+        const index = args.findIndex(arg => arg.split('=')[0] === '--user-agent');
+        if (index >= 0) args.splice(index, 1);
+        args.push(`--user-agent=${sanitizeBrowserIdentity(options.userAgent ?? options.contextOptions?.userAgent ?? rawUserAgent
+          ?? headlessUserAgent(version, platform))}`);
+      }
       preparedProxy = await prepareProxy(proxy, domains);
-      const stock = /^Google Chrome\b/i.test(version) || process.platform === 'win32' && !explicitExecutable;
-      this.stockLocaleSettings = stock ? { timezone: options.timezone, locale: options.locale } : {};
-      const args = buildStealthArgs(options);
-      if (domains) args.push('--disable-quic', '--disable-background-networking', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
       if (options.stealthArgs !== false && !args.some(arg => arg.split('=')[0] === '--fingerprint')) {
         args.unshift(fingerprintSeedArg(userDataDir));
       }
@@ -241,7 +245,6 @@ export class BrowserManager {
         const flag = `--enable-features=${[...features].join(',')}`;
         if (index < 0) args.push(flag); else args[index] = flag;
       }
-      const { viewport: contextViewport, ...rawContextOptions } = options.contextOptions ?? {};
       const viewport = options.viewport ?? contextViewport ?? { width: 1920, height: 947 };
       if (!args.some(arg => arg.split('=')[0] === '--window-size')) {
         args.push(`--window-size=${viewport.width},${viewport.height}`);
@@ -252,6 +255,8 @@ export class BrowserManager {
         ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
         ...(domains ? { serviceWorkers: 'block' } : {}),
       };
+      if (headless && contextOptions.userAgent) contextOptions.userAgent = sanitizeBrowserIdentity(contextOptions.userAgent);
+      if (headless && contextOptions.extraHTTPHeaders) contextOptions.extraHTTPHeaders = sanitizeIdentityHeaders(contextOptions.extraHTTPHeaders);
       const launchEnv = preparedCATrust
         ? {
             ...process.env,
@@ -262,14 +267,14 @@ export class BrowserManager {
 
       // stealthArgs: false drops CloakBrowser's default --no-sandbox; buildStealthArgs
       // and the seed above supply the fingerprint flags instead. CLOAKBROWSER_BINARY_PATH
-      // stops CloakBrowser from downloading its own (unpatched) Chromium.
+      // pins the installed vendor executable for this launch.
       const baseOptions: LaunchContextOptions = {
-        headless: options.headless ?? true,
+        headless,
         args,
         stealthArgs: false,
         locale: options.locale,
         timezone: options.timezone,
-        userAgent: options.userAgent,
+        userAgent: headless ? undefined : options.userAgent,
         proxy: preparedProxy?.proxy,
         geoip: options.geoip,
         colorScheme: options.colorScheme,
@@ -290,21 +295,14 @@ export class BrowserManager {
           ...(launchEnv ? { env: launchEnv } : {}),
         },
       };
-      if (stock && options.geoip) {
-        const geoip = await resolveStockGeoip(executablePath, baseOptions);
-        baseOptions.args = geoip.args;
-        baseOptions.geoip = false;
-        this.stockLocaleSettings = {
-          timezone: options.timezone ?? geoip.timezone,
-          locale: options.locale ?? geoip.locale,
-        };
-      }
-
       this.isPersistentContext = !!userDataDir;
       const context = await openCloakContext(executablePath, baseOptions, userDataDir);
       this.contexts.push(context);
       if (domains) await this.restrictContext(context, domains);
-      this.registerPage(context.pages()[0] ?? await context.newPage());
+      if (restrictPeers) await protectPeerConnections(context);
+      const page = context.pages()[0] ?? await context.newPage();
+      if (headless) await verifyHeadlessIdentity(page);
+      this.registerPage(page);
 
       for (const context of this.contexts) {
         await this.applyLaunchScripts(context, options.initScripts);
@@ -318,6 +316,8 @@ export class BrowserManager {
       const { storageState: _state, ...isolatedContextOptions } = contextOptions;
       this.isolatedWindowOptions = { ...baseOptions, contextOptions: isolatedContextOptions };
       this.selectedExecutable = executablePath;
+      this.browserIdentity = identity;
+      this.peerConnectionsRestricted = restrictPeers;
       this.preparedProxy = preparedProxy;
       this.preparedCATrust = preparedCATrust;
       this.lastLaunchOptions = { ...options, allowedDomains: domains, clearCaCert: undefined };
@@ -339,12 +339,6 @@ export class BrowserManager {
       try { assertDomain(domains, socket.url()); }
       catch { return socket.close({ code: 1008, reason: 'Domain denied by policy' }); }
       socket.connectToServer();
-    });
-    await context.addInitScript(() => {
-      // Local peer transports bypass the HTTP forward proxy.
-      for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
-        Object.defineProperty(globalThis, key, { value: undefined, configurable: false });
-      }
     });
   }
 
@@ -415,7 +409,7 @@ export class BrowserManager {
     await this.tabLifecycle.initialize(page);
     if (this.viewportSettings) await this.applyViewport(page, this.viewportSettings);
     if (this.mediaEmulation) await page.emulateMedia(this.mediaEmulation);
-    await this.applyNavigatorSettings(page, { ...this.stockLocaleSettings, ...this.navigatorSettings });
+    await this.applyNavigatorSettings(page, this.navigatorSettings);
   }
 
   private async applyInitScripts(context: BrowserContext) {
@@ -455,13 +449,16 @@ export class BrowserManager {
     if (settings.locale) await session.send('Emulation.setLocaleOverride', { locale: settings.locale });
     if (settings.userAgent || settings.locale) {
       const userAgent = settings.userAgent ?? await page.evaluate(() => navigator.userAgent);
-      await session.send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: settings.locale });
+      await session.send('Emulation.setUserAgentOverride', {
+        userAgent: this.lastLaunchOptions?.headless === false ? userAgent : sanitizeBrowserIdentity(userAgent),
+        acceptLanguage: settings.locale,
+      });
     }
   }
 
   async setNavigatorSettings(settings: typeof this.navigatorSettings) {
     const next = { ...this.navigatorSettings, ...settings };
-    await this.applyNavigatorSettings(this.getPage(), { ...this.stockLocaleSettings, ...next });
+    await this.applyNavigatorSettings(this.getPage(), next);
     this.navigatorSettings = next;
   }
 
@@ -480,7 +477,9 @@ export class BrowserManager {
     await session.send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height,
       deviceScaleFactor: viewport.deviceScaleFactor ?? 1, mobile: viewport.mobile ?? false });
     await session.send('Emulation.setTouchEmulationEnabled', { enabled: viewport.hasTouch ?? false });
-    if (viewport.userAgent) await session.send('Emulation.setUserAgentOverride', { userAgent: viewport.userAgent });
+    if (viewport.userAgent) await session.send('Emulation.setUserAgentOverride', {
+      userAgent: this.lastLaunchOptions?.headless === false ? viewport.userAgent : sanitizeBrowserIdentity(viewport.userAgent),
+    });
   }
 
   async setViewport(viewport: ViewportSettings): Promise<void> {
@@ -508,6 +507,7 @@ export class BrowserManager {
   }
 
   async setExtraHTTPHeaders(value: NonNullable<ContextSettings['extraHTTPHeaders']>) {
+    if (this.lastLaunchOptions?.headless !== false) value = sanitizeIdentityHeaders(value);
     await this.getContext().setExtraHTTPHeaders(value);
     this.contextSettings.extraHTTPHeaders = value;
   }
@@ -677,11 +677,13 @@ export class BrowserManager {
     const context = await openCloakContext(this.selectedExecutable, { ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
       if (this.allowedDomains) await this.restrictContext(context, this.allowedDomains);
+      if (this.peerConnectionsRestricted) await protectPeerConnections(context);
       await this.applyContextPermissions(context);
       await this.applyLaunchScripts(context, this.lastLaunchOptions?.initScripts);
       await this.applyInitScripts(context);
       if (this.lastLaunchOptions?.enable?.length) await installReactDevTools(context);
       const page = await context.newPage();
+      if (options.headless) await verifyHeadlessIdentity(page);
       this.contexts.push(context);
       context.once('close', () => {
         this.contexts = this.contexts.filter(open => open !== context);
@@ -847,11 +849,15 @@ export class BrowserManager {
     return this.cdpDeadline(session.send(method as any, params as any));
   }
 
+  getBrowserIdentity() {
+    return this.browserIdentity;
+  }
+
   async openDevTools(noOpen = false) {
     const executable = this.selectedExecutable;
     if (!executable) throw new Error('Browser not launched');
     await this.stopInspection();
-    const inspection = await InspectServer.start(this.getPage(), executable);
+    const inspection = await InspectServer.start(this.getPage(), executable, this.lastLaunchOptions?.licenseKey);
     this.inspection = inspection;
     if (!noOpen) showDevTools(inspection.url);
     return { opened: true, url: inspection.url };
@@ -1118,6 +1124,8 @@ export class BrowserManager {
     try { await this.preparedProxy?.close(); } catch (error) { proxyError = error; }
     this.preparedProxy = undefined;
     this.selectedExecutable = undefined;
+    this.browserIdentity = undefined;
+    this.peerConnectionsRestricted = false;
     await this.preparedCATrust?.cleanup();
     this.preparedCATrust = null;
 

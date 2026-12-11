@@ -1,4 +1,4 @@
-import { buildLaunchOptions, launchContext, launchPersistentContext, type LaunchContextOptions } from 'cloakbrowser';
+import { launchContext, launchPersistentContext, type LaunchContextOptions } from 'cloakbrowser';
 import type { BrowserContext } from 'playwright-core';
 
 let launchQueue = Promise.resolve();
@@ -23,16 +23,6 @@ function withInstalledBinary<T>(executablePath: string, fn: () => Promise<T>): P
 export function openCloakContext(executablePath: string, options: LaunchContextOptions, userDataDir?: string): Promise<BrowserContext> {
   return withInstalledBinary(executablePath, () => userDataDir
     ? launchPersistentContext({ ...options, userDataDir }) : launchContext(options));
-}
-
-export async function resolveStockGeoip(executablePath: string, options: LaunchContextOptions) {
-  const launch = await withInstalledBinary(executablePath, () => buildLaunchOptions(options));
-  const args: string[] = launch.args ?? [];
-  return {
-    args,
-    timezone: args.find(arg => arg.startsWith('--fingerprint-timezone='))?.split('=')[1],
-    locale: args.find(arg => arg.startsWith('--lang=') || arg.startsWith('--fingerprint-locale='))?.split('=')[1],
-  };
 }
 
 const unsafeArgs = new Set([

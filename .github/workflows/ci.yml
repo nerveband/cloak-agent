@@ -44,7 +44,7 @@ jobs:
         run: npm run build
         working-directory: daemon
       - name: Test daemon without browser integration
-        run: npm test -- --exclude tests/integration.test.ts --exclude tests/session-safety.test.ts
+        run: npm test -- --project unit
         working-directory: daemon
       - name: Test Go CLI
         run: go test ./cmd/...
@@ -53,6 +53,7 @@ jobs:
 
   linux-browser-integration:
     name: Linux browser integration
+    if: vars.CLOAKBROWSER_CI_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -61,18 +62,25 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: daemon/package-lock.json
-      - name: Install recording dependencies and current Google Chrome
+      - name: Install recording dependencies
         run: |
           sudo apt-get update
-          curl -fsSLo /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-          sudo apt-get install -y ffmpeg /tmp/chrome.deb
-          google-chrome --version
+          sudo apt-get install -y ffmpeg
       - name: Install daemon dependencies
         run: npm ci
         working-directory: daemon
-      - name: Run native Linux browser integration
-        run: npm test -- tests/integration.test.ts tests/session-safety.test.ts
+      - name: Install CloakBrowser from its vendor
+        run: |
+          test -n "$CLOAKBROWSER_LICENSE_KEY"
+          node node_modules/cloakbrowser/dist/cli.js install
         working-directory: daemon
+        env:
+          CLOAKBROWSER_LICENSE_KEY: ${{ secrets.CLOAKBROWSER_LICENSE_KEY }}
+      - name: Run native Linux browser integration
+        run: npm test -- --project browser --maxWorkers=1
+        working-directory: daemon
+        env:
+          CLOAKBROWSER_LICENSE_KEY: ${{ secrets.CLOAKBROWSER_LICENSE_KEY }}
 
   release-snapshot:
     name: Cross-build release snapshot

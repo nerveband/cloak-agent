@@ -30,13 +30,16 @@ async function stopAssets(child: ChildProcess, exited: Promise<void>, profile: s
   await rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }
 
-async function startAssets(executable: string): Promise<AssetBrowser> {
+async function startAssets(executable: string, licenseKey?: string): Promise<AssetBrowser> {
   const profile = await mkdtemp(join(tmpdir(), 'cloak-devtools-'));
   // The inspected browser keeps its private pipe. This disposable profile only
   // supplies the matching Chromium frontend, and never holds session state.
   const child = spawn(executable, ['--headless', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', `--remote-debugging-address=${loopback}`, '--remote-debugging-port=0',
-    `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+    `--user-data-dir=${profile}`, 'about:blank'], {
+    stdio: 'ignore', windowsHide: true,
+    ...(licenseKey && { env: { ...process.env, CLOAKBROWSER_LICENSE_KEY: licenseKey } }),
+  });
   let failure: Error | undefined;
   const exited = new Promise<void>(resolve => {
     child.once('exit', () => resolve());
@@ -143,8 +146,8 @@ export class InspectServer {
   private constructor(readonly url: string, private readonly server: Server, private readonly sockets: WebSocketServer,
     private readonly assets: AssetBrowser, private readonly page: Page, private readonly onPageClose: () => void) {}
 
-  static async start(page: Page, executable: string): Promise<InspectServer> {
-    const assets = await startAssets(executable);
+  static async start(page: Page, executable: string, licenseKey?: string): Promise<InspectServer> {
+    const assets = await startAssets(executable, licenseKey);
     let host: string;
     const sockets = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
     const server = createServer((request, response) => {
