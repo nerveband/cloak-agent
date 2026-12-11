@@ -20,7 +20,11 @@ import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
 import { buildLaunchOptions } from './launch-options.js';
 import { runWebMCP } from './webmcp.js';
-import { executeStateFileAction, statePath, stateDirectory } from './state-files.js';
+import { executeStateFileAction, statePath } from './state-files.js';
+import { configureRestore, saveAutomaticRestore } from './automatic-restore.js';
+import { saveBrowserState, loadBrowserState } from './browser-state.js';
+import { readCookieImport } from './cookie-import.js';
+import { saveAuthProfile, showAuthProfile, listAuthProfiles, deleteAuthProfile, loginWithProfile } from './auth-profiles.js';
 import { startHAR, stopHAR } from './har.js';
 import {
   executeSemanticLocatorSubaction,
@@ -95,10 +99,13 @@ export async function executeCommand(
       if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list',
         'state_list', 'state_show', 'state_clear', 'state_clean', 'state_rename'].includes(command.action)) {
         const previousURL = browser.getPage().url();
+        await saveAutomaticRestore(browser);
         await browser.launch(browser.getLastLaunchOptions() ?? {});
+        await configureRestore(browser, command.restore);
         if (command.action !== 'navigate' && previousURL !== 'about:blank') await browser.getPage().goto(previousURL);
       }
       if (command.action !== 'close') await browser.waitForPageSetup();
+      if (command.restore && command.action !== 'launch') await configureRestore(browser, command.restore);
     }
     switch (command.action) {
       case 'webmcp_list':
@@ -118,7 +125,9 @@ export async function executeCommand(
           );
         }
         const previousOptions = command.relaunch ? browser.getLastLaunchOptions() ?? {} : {};
+        if (browser.isLaunched()) await saveAutomaticRestore(browser);
         await browser.launch({ ...previousOptions, ...buildLaunchOptions(command) });
+        await configureRestore(browser, command.restore);
 
         // If a URL was provided, navigate to it after launch
         if (command.url) {
@@ -194,8 +203,10 @@ export async function executeCommand(
 
       case 'close': {
         if (command.dryRun) return dryRun(id, 'Close browser and shut down daemon');
-        await browser.close();
-        return successResponse(id, { closed: true });
+        let saved: string | undefined;
+        try { saved = await saveAutomaticRestore(browser); }
+        finally { await browser.close(); }
+        return successResponse(id, { closed: true, ...(saved && { restoreSavedPath: saved }) });
       }
 
       case 'url': {
@@ -959,6 +970,15 @@ export async function executeCommand(
         return successResponse(id, { set: command.cookies.length });
       }
 
+      case 'cookies_import': {
+        if (command.dryRun) return dryRun(id, 'Import cookies from a local file');
+        const imported = await readCookieImport(command.path);
+        const cookies = imported.map(cookie => command.domain
+          ? { ...cookie, domain: command.domain, path: '/' }
+          : { ...cookie, url: command.url ?? browser.getPage().url() });
+        return executeCommand(browser, { id, action: 'cookies_set', cookies });
+      }
+
       case 'cookies_clear': {
         if (command.dryRun) return dryRun(id, 'Clear all cookies');
         const ctx = browser.getContext();
@@ -1213,34 +1233,41 @@ export async function executeCommand(
         return successResponse(id, await stopHAR(browser.getContext(), command.path));
 
       case 'state_save': {
-        const validPath = statePath(command);
-        if (command.dryRun) return dryRun(id, `Save browser state to "${validPath}"`);
-        if (command.sessionName) await fs.mkdir(stateDirectory(), { recursive: true, mode: 0o700 });
-        const ctx = browser.getContext();
-        const state = await ctx.storageState({ indexedDB: true });
-        const directory = await fs.mkdtemp(join(dirname(validPath), '.cloak-state-'));
-        try {
-          const temporary = join(directory, 'state.json');
-          await fs.writeFile(temporary, JSON.stringify(state, null, 2), { mode: 0o600 });
-          await fs.rename(temporary, validPath);
-        } finally {
-          await fs.rm(directory, { recursive: true, force: true });
-        }
-        return successResponse(id, { path: validPath });
+        if (command.dryRun) return dryRun(id, `Save browser state to "${statePath(command)}"`);
+        const path = await saveBrowserState(browser.getPage(), command);
+        return successResponse(id, { path });
       }
 
       case 'state_load': {
-        const validPath = statePath(command);
-        if (command.dryRun) return dryRun(id, `Load browser state from "${validPath}"`);
-        const context = browser.getContext();
-        try {
-          await context.setStorageState(validPath);
-        } catch {
-          throw new Error('Could not restore storage state. Check that the file exists and contains a valid browser state.');
-        }
+        if (command.dryRun) return dryRun(id, `Load browser state from "${statePath(command)}"`);
+        const path = await loadBrowserState(browser.getPage(), command);
         browser.invalidateSnapshotState();
-        return successResponse(id, { path: validPath, loaded: true });
+        return successResponse(id, { path, loaded: true });
       }
+
+      case 'auth_save':
+      case 'credentials_set':
+        if (command.dryRun) return dryRun(id, 'Save an encrypted authentication profile');
+        return successResponse(id, await saveAuthProfile(command));
+
+      case 'auth_list':
+      case 'credentials_list':
+        if (command.dryRun) return dryRun(id, 'List authentication profiles');
+        return successResponse(id, await listAuthProfiles());
+
+      case 'auth_show':
+      case 'credentials_get':
+        if (command.dryRun) return dryRun(id, 'Show authentication profile metadata');
+        return successResponse(id, await showAuthProfile(command.name));
+
+      case 'auth_delete':
+      case 'credentials_delete':
+        if (command.dryRun) return dryRun(id, 'Delete a named authentication profile');
+        return successResponse(id, await deleteAuthProfile(command.name));
+
+      case 'auth_login':
+        if (command.dryRun) return dryRun(id, 'Log in using a saved authentication profile');
+        return successResponse(id, await loginWithProfile(browser.getPage(), command));
 
       // =====================================================================
       // Debug

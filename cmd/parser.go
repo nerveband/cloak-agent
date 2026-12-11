@@ -11,27 +11,30 @@ import (
 
 // GlobalFlags holds CLI-wide flags extracted before the subcommand.
 type GlobalFlags struct {
-	Relaunch      bool   // --relaunch
-	Annotate      bool   // --annotate on screenshot
-	Session       string // --session <name>, default "default"
-	JSONOutput    bool   // --json / --output json
-	HumanOutput   bool   // --output human
-	Quiet         bool   // --quiet / -q
-	InputMode     string // --input json
-	InputFile     string // --input-file <path>
-	Timeout       int    // --timeout <ms>
-	Headed        bool   // --headed
-	DryRun        bool   // --dry-run
-	Fields        string // --fields <comma-separated list>
-	Limit         int    // --limit <n>
-	IDOnly        bool   // --id-only
-	CountOnly     bool   // --count
-	Yes           bool   // --yes / -y
-	Tailgate      bool   // --tailgate
-	TailgateRoute string // --tailgate-route <name>
-	Direct        bool   // --direct: explicitly select direct egress
-	CACert        string // --ca-cert <path>
-	ClearCACert   bool   // --no-ca-cert
+	Restore        bool
+	RestoreKey     string
+	RestoreOptions map[string]string
+	Relaunch       bool   // --relaunch
+	Annotate       bool   // --annotate on screenshot
+	Session        string // --session <name>, default "default"
+	JSONOutput     bool   // --json / --output json
+	HumanOutput    bool   // --output human
+	Quiet          bool   // --quiet / -q
+	InputMode      string // --input json
+	InputFile      string // --input-file <path>
+	Timeout        int    // --timeout <ms>
+	Headed         bool   // --headed
+	DryRun         bool   // --dry-run
+	Fields         string // --fields <comma-separated list>
+	Limit          int    // --limit <n>
+	IDOnly         bool   // --id-only
+	CountOnly      bool   // --count
+	Yes            bool   // --yes / -y
+	Tailgate       bool   // --tailgate
+	TailgateRoute  string // --tailgate-route <name>
+	Direct         bool   // --direct: explicitly select direct egress
+	CACert         string // --ca-cert <path>
+	ClearCACert    bool   // --no-ca-cert
 }
 
 // ParseGlobalFlags extracts global flags from args and returns the remaining
@@ -56,6 +59,22 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 			gf.Annotate = true
 		case "--relaunch":
 			gf.Relaunch = true
+		case "--restore":
+			gf.Restore = true
+			if len(rest) == 0 && i+2 < len(args) && !strings.HasPrefix(args[i+1], "-") && restoreCommand(args[i+2]) {
+				gf.RestoreKey = args[i+1]
+				i++
+			}
+		case "--restore-save", "--restore-check-url", "--restore-check-text", "--restore-check-fn":
+			if i+1 < len(args) {
+				if gf.RestoreOptions == nil {
+					gf.RestoreOptions = make(map[string]string)
+				}
+				keys := map[string]string{"--restore-save": "save", "--restore-check-url": "checkURL",
+					"--restore-check-text": "checkText", "--restore-check-fn": "checkFunction"}
+				gf.RestoreOptions[keys[args[i]]] = args[i+1]
+				i++
+			}
 		case "--json":
 			gf.JSONOutput = true
 		case "--output":
@@ -136,7 +155,11 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 		case "--count":
 			gf.CountOnly = true
 		default:
-			rest = append(rest, args[i])
+			if key, ok := strings.CutPrefix(args[i], "--restore="); ok {
+				gf.Restore, gf.RestoreKey = true, key
+			} else {
+				rest = append(rest, args[i])
+			}
 		}
 	}
 	return gf, rest
@@ -762,7 +785,14 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			}
 			return command, nil
 		case "set":
+			for _, arg := range rest[1:] {
+				if arg == "--curl" {
+					return parseCookieImport(rest[1:])
+				}
+			}
 			return parseCookieArgs(rest[1:])
+		case "import":
+			return parseCookieImport(append([]string{"--curl"}, rest[1:]...))
 		case "clear":
 			return map[string]interface{}{"action": "cookies_clear"}, nil
 		default:
@@ -798,6 +828,8 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 	// ── state ───────────────────────────────────────────────────────────
 	case "state":
 		return parseStateCommand(rest)
+	case "auth", "credentials":
+		return parseAuthCommand(cmd, rest)
 
 	// ── set ─────────────────────────────────────────────────────────────
 	case "set":
@@ -1389,4 +1421,14 @@ func ParseRawJSON(input string) (map[string]interface{}, error) {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
 	}
 	return m, nil
+}
+
+func restoreCommand(name string) bool {
+	switch name {
+	case "open", "goto", "navigate", "launch", "snapshot", "close", "auth", "state",
+		"tab", "get", "click", "fill", "hover", "eval", "screenshot", "cookies":
+		return true
+	default:
+		return false
+	}
 }

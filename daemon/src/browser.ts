@@ -6,6 +6,7 @@ import { buildStealthArgs, ensureProfileDir } from './stealth.js';
 import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
+import { loadBrowserState } from './browser-state.js';
 import { toAIFriendlyError } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
@@ -201,7 +202,6 @@ export class BrowserManager {
       const contextOptions: BrowserContextOptions = {
         ...rawContextOptions,
         ...this.contextSettings,
-        ...(options.storageState ? { storageState: options.storageState } : {}),
         ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
       };
       const launchEnv = preparedCATrust
@@ -262,6 +262,7 @@ export class BrowserManager {
         await this.applyContextPermissions(context);
       }
       await this.waitForPageSetup();
+      if (options.storageState) await loadBrowserState(this.getPage(), { path: options.storageState });
       const { storageState: _state, ...isolatedContextOptions } = contextOptions;
       this.isolatedWindowOptions = { ...baseOptions, contextOptions: isolatedContextOptions };
       this.preparedCATrust = preparedCATrust;

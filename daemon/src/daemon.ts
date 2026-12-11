@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
 import { parseCommand, serializeResponse, errorResponse } from './protocol.js';
+import { saveAutomaticRestore } from './automatic-restore.js';
 import { executeCommand } from './actions.js';
 import { BrowserManager } from './browser.js';
 import { StreamServer } from './stream-server.js';
@@ -162,7 +163,8 @@ function looksLikeHTTP(data: Buffer): boolean {
 // ---------------------------------------------------------------------------
 
 const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status',
-  'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop']);
+  'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop',
+  'auth_save', 'auth_list', 'auth_show', 'auth_delete', 'credentials_set', 'credentials_get', 'credentials_list', 'credentials_delete']);
 
 // ---------------------------------------------------------------------------
 // Environment-driven launch options
@@ -377,6 +379,7 @@ async function gracefulShutdown(
     // Close browser if running
     if (browserManager.isLaunched()) {
       try {
+        await saveAutomaticRestore(browserManager).catch(() => {});
         await browserManager.close();
       } catch {
         // best-effort

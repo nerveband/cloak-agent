@@ -7,6 +7,8 @@ const base = {
   id: z.string(),
   dryRun: z.boolean().optional(),
   relaunch: z.boolean().optional(),
+  restore: z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(), save: z.enum(['auto', 'always', 'never']).optional(),
+    checkURL: z.string().optional(), checkText: z.string().optional(), checkFunction: z.string().optional() }).optional(),
 };
 
 // ---------------------------------------------------------------------------
@@ -238,6 +240,7 @@ const cookies_set = z.object({
     sameSite: z.enum(['Strict', 'Lax', 'None']).optional(),
   })),
 });
+const cookies_import = z.object({ ...base, action: z.literal('cookies_import'), path: z.string().min(1), url: z.string().optional(), domain: z.string().optional() });
 const cookies_clear = z.object({ ...base, action: z.literal('cookies_clear') });
 const storageType = z.enum(['local', 'session']).default('local');
 const storage_get = z.object({ ...base, action: z.literal('storage_get'), type: storageType, key: z.string().optional() });
@@ -264,7 +267,7 @@ const offline = z.object({ ...base, action: z.literal('offline'), enabled: z.boo
 const emulatemedia = z.object({ ...base, action: z.literal('emulatemedia'), media: z.enum(['screen', 'print', 'null']).optional(), colorScheme: z.enum(['light', 'dark', 'no-preference', 'null']).optional(), reducedMotion: z.enum(['reduce', 'no-preference', 'null']).optional() });
 
 // --- State ---
-const stateName = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.json)?$/);
+const stateName = z.string().regex(/^[a-zA-Z0-9_-]+(?:\.json(?:\.enc)?)?$/);
 const stateTarget = { path: z.string().min(1).optional(), sessionName: stateName.optional() };
 const state_save = z.object({ ...base, action: z.literal('state_save'), ...stateTarget });
 const state_load = z.object({ ...base, action: z.literal('state_load'), ...stateTarget });
@@ -276,6 +279,20 @@ const state_clean = z.object({ ...base, action: z.literal('state_clean'), days: 
 
 const har_start = z.object({ ...base, action: z.literal('har_start'), content: z.enum(['all', 'text', 'none']).optional() });
 const har_stop = z.object({ ...base, action: z.literal('har_stop'), path: z.string().min(1).optional() });
+
+const profileName = z.string().regex(/^[a-zA-Z0-9_-]+$/);
+const authIdentity = { name: profileName };
+const authSelectors = { usernameSelector: z.string().optional(), passwordSelector: z.string().optional(), submitSelector: z.string().optional() };
+const authDetails = { ...authIdentity, ...authSelectors, url: z.string().optional(), username: z.string(), password: z.string() };
+const auth_save = z.object({ ...base, action: z.literal('auth_save'), ...authDetails, url: z.string().min(1) });
+const auth_login = z.object({ ...base, action: z.literal('auth_login'), ...authIdentity, ...authSelectors, url: z.string().optional(), noNavigate: z.boolean().optional() });
+const auth_list = z.object({ ...base, action: z.literal('auth_list') });
+const auth_show = z.object({ ...base, action: z.literal('auth_show'), ...authIdentity });
+const auth_delete = z.object({ ...base, action: z.literal('auth_delete'), ...authIdentity });
+const credentials_set = z.object({ ...base, action: z.literal('credentials_set'), ...authDetails });
+const credentials_get = z.object({ ...base, action: z.literal('credentials_get'), ...authIdentity });
+const credentials_list = z.object({ ...base, action: z.literal('credentials_list') });
+const credentials_delete = z.object({ ...base, action: z.literal('credentials_delete'), ...authIdentity });
 
 // --- Debug ---
 const console_ = z.object({ ...base, action: z.literal('console'), limit: z.number().optional(), level: z.string().optional(), clear: z.boolean().optional() });
@@ -344,7 +361,7 @@ const allSchemas = [
   // Tabs
   tab_new, tab_list, tab_switch, tab_close, tab_keep, window_new, clipboard, frame,
   // Cookies / Storage
-  cookies_get, cookies_set, cookies_clear, storage_get, storage_set, storage_clear,
+  cookies_get, cookies_set, cookies_clear, cookies_import, storage_get, storage_set, storage_clear,
   // Dialog
   dialog, dialog_status,
   // Network
@@ -353,6 +370,7 @@ const allSchemas = [
   viewport, device, geolocation, headers, credentials, offline, emulatemedia, permissions,
   // State
   state_save, state_load, state_list, state_show, state_rename, state_clear, state_clean,
+  auth_save, auth_login, auth_list, auth_show, auth_delete, credentials_set, credentials_get, credentials_list, credentials_delete,
   // Debug
   console_, errors, highlight,
   // Trace / Recording
@@ -536,7 +554,7 @@ function safetyMetadata(action: string): Record<string, boolean | string> {
     'trace_stop', 'recording_start', 'recording_restart', 'recording_stop', 'fingerprint_rotate',
     'profile_create', 'cdp', 'webmcp_call', 'evaluate', 'pushstate',
     'keyboard_type', 'keyboard_inserttext', 'frame', 'state_save', 'download', 'waitfordownload',
-    'state_rename', 'state_clear', 'state_clean', 'har_start', 'har_stop', 'nth',
+    'state_rename', 'state_clear', 'state_clean', 'auth_save', 'auth_login', 'auth_delete', 'credentials_set', 'credentials_delete', 'cookies_import', 'har_start', 'har_stop', 'nth',
     'profiler_start', 'profiler_stop', 'screenshot', 'diff_url', 'diff_snapshot', 'diff_screenshot', 'pdf', 'read', 'console', 'errors',
   ]);
   const destructive = new Set(['close', 'tab_close', 'cookies_clear', 'storage_clear', 'unroute', 'fingerprint_rotate', 'state_clear', 'state_clean']);

@@ -1026,3 +1026,35 @@ func TestBrowserSettingsParityParser(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreAndAuthParser(t *testing.T) {
+	for _, args := range [][]string{
+		{"--session", "fixture", "--restore", "open", "http://localhost:8080"},
+		{"--restore", "fixture", "open", "http://localhost:8080"},
+	} {
+		flags, rest := ParseGlobalFlags(args)
+		if !flags.Restore {
+			t.Fatal("missing restore setting")
+		}
+		command, err := ParseArgs(rest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := applyGlobalCommandFlags(command, flags); err != nil {
+			t.Fatal(err)
+		}
+		if restore := command["restore"].(map[string]string); restore["name"] != "fixture" {
+			t.Fatalf("wrong restore setting: %v", restore)
+		}
+	}
+	auth, err := ParseArgs([]string{"auth", "save", "fixture", "--url", "https://example.com", "--username", "example", "--password-stdin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, auth, "_passwordStdin", true)
+	cookies, err := ParseArgs([]string{"cookies", "set", "--curl", "cookies.txt", "--domain", "example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, cookies, "action", "cookies_import")
+}

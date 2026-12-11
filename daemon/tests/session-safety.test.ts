@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserManager } from '../src/browser.js';
 import { executeCommand } from '../src/actions.js';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { loadBrowserState, saveBrowserState } from '../src/browser-state.js';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -40,6 +41,81 @@ describe('session page safety', () => {
       );
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('round-trips encrypted cookies and sessionStorage through a fresh daemon browser context', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-encrypted-state-'));
+    vi.stubEnv('CLOAK_AGENT_ENCRYPTION_KEY', 'fixture encryption key');
+    try {
+      const page = browser.getPage();
+      await page.evaluate(() => {
+        sessionStorage.setItem('restored', 'session fixture');
+        document.cookie = 'restore_cookie=fixture; Secure';
+      });
+      const path = await saveBrowserState(page, { path: join(dir, 'saved.json') });
+      expect(path).toMatch(/saved\.json\.enc$/);
+      expect((await readFile(path)).includes('session fixture')).toBe(false);
+      await browser.launch();
+      await loadBrowserState(browser.getPage(), { path: join(dir, 'saved.json') });
+      await browser.getContext().route('https://review.invalid/**', route => route.fulfill({ contentType: 'text/html',
+        body: '<script>window.seenOnLoad = sessionStorage.getItem("restored")</script>' }));
+      const current = browser.getPage();
+      await current.goto('https://review.invalid/');
+      expect(await current.evaluate(() => (window as unknown as {seenOnLoad: string}).seenOnLoad)).toBe('session fixture');
+      expect(await browser.getContext().cookies('https://review.invalid')).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'restore_cookie', value: 'fixture' })]));
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('saves automatic restore only after checks and imports a scoped cURL cookie without executing it', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-auto-state-'));
+    vi.stubEnv('CLOAK_AGENT_INSTALL_DIR', dir);
+    try {
+      const file = join(dir, 'cookies.txt');
+      await writeFile(file, 'curl https://review.invalid/ -H "Cookie: imported=fixture; separator=a=b"');
+      const imported = await executeCommand(browser, { id: 'import', action: 'cookies_import', path: file });
+      expect(imported).toMatchObject({ ok: true, data: { set: 2 } });
+      const configured = await executeCommand(browser, { id: 'restore', action: 'title', restore: { name: 'checked', checkURL: 'https://review.invalid/*', checkText: 'Same' } });
+      expect(configured).toMatchObject({ ok: true });
+      const closed = await executeCommand(browser, { id: 'close', action: 'close' });
+      expect(closed).toMatchObject({ ok: true, data: { restoreSavedPath: join(dir, 'sessions', 'checked.json') } });
+      await browser.launch();
+      await executeCommand(browser, { id: 'restore-again', action: 'title', restore: { name: 'checked', save: 'never' } });
+      expect(await browser.getContext().cookies('https://review.invalid')).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'separator', value: 'a=b' })]));
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses an encrypted named profile without exposing the password in profile metadata', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-auth-profile-'));
+    vi.stubEnv('CLOAK_AGENT_INSTALL_DIR', dir);
+    vi.stubEnv('CLOAK_AGENT_ENCRYPTION_KEY', 'fixture encryption key');
+    try {
+      const url = 'https://review.invalid/login';
+      await browser.getContext().route(url, route => route.fulfill({ contentType: 'text/html',
+        body: '<form><input name="username"><input type="password"><button>Submit</button></form><script>document.querySelector("form").onsubmit=e=>{e.preventDefault();document.body.dataset.sent="yes"}</script>' }));
+      await browser.getPage().goto(url);
+      const save = await executeCommand(browser, { id: 'save-auth', action: 'auth_save', name: 'review', url,
+        username: 'fixture account', password: 'fixture password', submitSelector: 'button' });
+      expect(save).toMatchObject({ ok: true, data: { saved: 'review' } });
+      const show = await executeCommand(browser, { id: 'show-auth', action: 'auth_show', name: 'review' });
+      expect(show).toMatchObject({ ok: true, data: { hasPassword: true } });
+      expect(JSON.stringify(show)).not.toContain('fixture password');
+      const login = await executeCommand(browser, { id: 'login', action: 'auth_login', name: 'review', noNavigate: true });
+      expect(login, JSON.stringify(login)).toMatchObject({ ok: true, data: { loggedIn: true } });
+      expect(await browser.getPage().locator('body').getAttribute('data-sent')).toBe('yes');
+      const rejected = await executeCommand(browser, { id: 'cross-origin', action: 'auth_login', name: 'review', url: 'https://other.invalid/' });
+      expect(rejected).toMatchObject({ ok: false, error: expect.stringContaining('origin') });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

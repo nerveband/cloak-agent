@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -132,6 +133,20 @@ func Execute(args []string) error {
 	if err := applyGlobalCommandFlags(command, flags); err != nil {
 		return err
 	}
+	if useStdin, _ := command["_passwordStdin"].(bool); useStdin {
+		delete(command, "_passwordStdin")
+		if flags.DryRun {
+			command["password"] = ""
+		} else {
+			const maxPasswordBytes = 64 * 1024
+			secret, err := io.ReadAll(io.LimitReader(os.Stdin, maxPasswordBytes+1))
+			if err != nil || len(secret) > maxPasswordBytes {
+				return fmt.Errorf("could not read password from standard input")
+			}
+			command["password"] = strings.TrimSuffix(strings.TrimSuffix(string(secret), "\n"), "\r")
+		}
+	}
+
 	if err := prepareTailgate(command, flags); err != nil {
 		return err
 	}
@@ -287,6 +302,20 @@ func applyGlobalCommandFlags(command map[string]interface{}, flags GlobalFlags) 
 		command["dryRun"] = true
 	}
 	action, _ := command["action"].(string)
+	if flags.Restore || len(flags.RestoreOptions) > 0 {
+		options := flags.RestoreOptions
+		if options == nil {
+			options = make(map[string]string)
+		}
+		if flags.Restore {
+			key := flags.RestoreKey
+			if key == "" {
+				key = flags.Session
+			}
+			options["name"] = key
+		}
+		command["restore"] = options
+	}
 	if flags.Relaunch {
 		command["relaunch"] = true
 	}
