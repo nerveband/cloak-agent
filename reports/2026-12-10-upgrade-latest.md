@@ -37,7 +37,10 @@ broad desktop baseline reviewed for this upgrade. [Chrome Early Stable bulletin]
 
 The first native run refused Chrome 158.0.8127.108 because it was below the floor. With user approval, Google's updater installed Chrome 159.0.8154.59. Browser tests, sandboxed navigation, interactive snapshots, loopback proxy routing, and cookie and localStorage replay then passed. The stock Chrome stealth diagnostic returned 27 passes and four failures. The user approved installing the local snapshot with those results disclosed, and the original binary and bundle pointer were backed up.
 
-The December 11 Chromium command follow-up passed the Go tests and the daemon suite with 128 passes and four skips. Its comparison against the official agent-browser v0.45.0 binary and the remaining gaps are recorded in the [Chromium parity report](2026-12-11-chromium-command-parity.md).
+The December 11 follow-up passed Go tests and the daemon suite with 148
+passes and four skips. The local release checks, paired comparisons against
+agent-browser v0.45.0, and remaining differences are recorded in the
+[Chromium parity report](2026-12-11-chromium-command-parity.md).
 
 ## Reusable Lessons
 

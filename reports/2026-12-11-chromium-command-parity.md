@@ -21,7 +21,12 @@ This pass adds frame-aware semantic and positional locators, text extraction, to
 
 The official agent-browser binary and the cloak-agent checkout both passed a loopback fixture for positional and placeholder locators, multi-select by label, and HAR text capture. The cloak-agent fixture also saved, listed, summarized, and renamed named state, then replayed its cookie after restarting Chrome and the daemon.
 
-Build and Go tests passed. The daemon suite passed 128 tests with four skips. Native browser tests use Google Chrome 159.0.8154.59 with the sandbox enabled. CloakBrowser's wrapper remains at 0.8.0 with Playwright 1.65.2. The newest CloakBrowser Pro Chromium, 158.0.8127.36.1, is below the 159.0.8154.58 floor and was never launched. The initial stock Chrome stealth diagnostic reported 27 passes and 4 failures across 56 rows. The user approved local installation with that result disclosed. [CloakBrowser releases](https://github.com/CloakHQ/CloakBrowser/releases)
+Build and Go tests passed at source commit `a4e9245`. The daemon suite passed
+148 tests with four skips. Two skips cover Linux-only CA trust and two depend
+on native WebMCP availability. Native tests used Google Chrome 159.0.8154.59
+with the sandbox enabled, CloakBrowser 0.8.0 and Playwright 1.65.2. CloakBrowser
+Pro Chromium 158.0.8127.36.1 remains below the 159.0.8154.58 floor.
+[CloakBrowser releases](https://github.com/CloakHQ/CloakBrowser/releases)
 
 The capture tests also verified actionable cursor refs, temporary overlay cleanup, PNG diff artifacts, and that URL comparison leaves the active tab on the second URL. Image baselines support PNG and JPEG, the two screenshot output formats. Cloak-agent retains its existing base64 response for unannotated captures without a path.
 
@@ -80,8 +85,34 @@ An unchanged delta omitted the tree. `--text` omits metadata and can print
 the bare tree with `--output human`. Hover timing varied between runs and
 does not establish a change to action latency.
 
+## Release verification
+
+GoReleaser produced `0.6.0-SNAPSHOT-a4e9245` from a clean clone. Checksums
+passed for both Darwin and both Linux tarballs and the Windows ZIP. All five
+archives included the compiled daemon and both locked npm manifests. Native
+installation and execution were verified on Darwin arm64. The remaining
+archives were verified as cross-builds.
+
+The final loopback run passed the paired capture, tabs, sessions, diagnostics,
+command, and startup fixtures. The separate SOCKS fixture passed as well. The
+reference's headless clipboard behavior remains documented above.
+
+The stock Chrome smoke opened example.com, returned interactive refs, ran
+the stealth check and closed Chrome. It reproduced 27 passes and the four
+previously disclosed failures across 56 rows. The failing rows were
+CHR_MEMORY, HEADCHR_UA, User Agent (Old), and WebDriver (New). The user
+previously approved local installation with those results.
+
+The managed install replaced `0.6.0-SNAPSHOT-b498ac1` with
+`0.6.0-SNAPSHOT-a4e9245`. The command on PATH returned the new version and
+repeated the smoke in an isolated daemon session. The previous managed release
+remains available for rollback. Both pre-existing backup files passed
+SHA-256 comparison after activation.
+
 ## Reusable Lessons
 
 - Compare public commands on both binaries against a loopback fixture. A protocol name match alone cannot establish CLI compatibility.
 - Use explicit Chrome version and sandbox checks. A wrapper upgrade does not make an older Chromium build safe to launch.
 - Keep browser-state files and HAR exports private. Verify replay from a fresh daemon so an existing cookie cannot make the test pass.
+- Recheck session settings after a real navigation. Chrome can preserve color
+  emulation while clearing the selected media type during the same transition.
