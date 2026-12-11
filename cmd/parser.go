@@ -273,6 +273,8 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 				m["interactive"] = true
 			case "-c", "--compact":
 				m["compact"] = true
+			case "--text":
+				m["textOnly"] = true
 			case "--delta":
 				m["delta"] = true
 			case "--full":
@@ -300,6 +302,9 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			default:
 				return nil, fmt.Errorf("unknown snapshot argument: %s", rest[i])
 			}
+		}
+		if m["textOnly"] == true && (m["delta"] == true || m["full"] == true) {
+			return nil, fmt.Errorf("snapshot --text cannot be combined with --delta or --full")
 		}
 		return m, nil
 

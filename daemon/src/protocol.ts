@@ -146,6 +146,7 @@ const keyboard_inserttext = z.object({ ...base, action: z.literal('keyboard_inse
 const snapshot = z.object({
   ...base,
   action: z.literal('snapshot'),
+  textOnly: z.boolean().optional(),
   cursor: z.boolean().optional(),
   urls: z.boolean().optional(),
   interactive: z.boolean().optional(),

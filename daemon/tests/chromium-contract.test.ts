@@ -19,6 +19,28 @@ describe('Chromium command aliases', () => {
     await browser.close();
   }, 30_000);
 
+  it('returns a compact text tree with stable and distinct refs', async () => {
+    await browser.launch();
+    const page = browser.getPage();
+    await page.setContent(`<div id="scope"><button aria-label='Say "hi"'>One</button>
+      <button aria-label='Say "hi"'>Two</button><button aria-label="Other">Three</button>
+      <button id="unnamed"></button></div>`);
+    const opts = { action: 'snapshot', interactive: true, textOnly: true, selector: '#scope' };
+    const first = await execute(opts);
+    expect(first.ok).toBe(true);
+    if (!first.ok) throw new Error(first.error);
+    const refs = [...String(first.data).matchAll(/\[ref=(e\d+)\]/g)].map(match => match[1]);
+    expect(refs).toHaveLength(4);
+    expect(await Promise.all(refs.map(ref => browser.getLocatorForRef(ref).textContent()))).toEqual(['One', 'Two', 'Three', '']);
+    expect(await execute(opts)).toEqual(first);
+    await page.locator('#unnamed').evaluate(node => node.replaceWith(node.cloneNode(true)));
+    const second = await execute(opts);
+    expect(second.ok).toBe(true);
+    if (!second.ok) throw new Error(second.error);
+    expect(String(second.data)).not.toContain(`[ref=${refs[3]}]`);
+    expect(await browser.getLocatorForRef(refs[0]).textContent()).toBe('One');
+  }, 30_000);
+
   it('uses the installed Chromium to execute document, input, and setting aliases', async () => {
     await browser.launch();
     expect(await execute({ action: 'setcontent', html: '<input id="field"><div id="target">Fixture</div>' }))

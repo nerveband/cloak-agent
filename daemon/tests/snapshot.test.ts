@@ -33,6 +33,14 @@ describe('processAriaTree', () => {
     expect(result).toContain('paragraph');
     expect(Object.keys(refs).length).toBeGreaterThanOrEqual(4);
   });
+
+  it('preserves quoted accessible names and literal ref text', () => {
+    const refs = {};
+    resetRefs();
+    const line = `- button ${JSON.stringify('Say "hello" [stable-ref=e9]')}`;
+    expect(processAriaTree(line, refs, { interactive: true })).toBe(`${line} [ref=e1]`);
+    expect(refs).toMatchObject({ e1: { name: 'Say "hello" [stable-ref=e9]' } });
+  });
 });
 
 describe('getSnapshotStats', () => {

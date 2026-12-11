@@ -29,6 +29,10 @@ CloakBrowser 0.8.0 requires Node 22.12, already the minimum here, and rejects la
 
 The new floor follows December 8 desktop Stable, which fixes CVE-2026-147933 and other vulnerabilities. [Chrome security bulletin](https://chromereleases.googleblog.com/2026/12/stable-channel-update-for-desktop_01009249016.html)
 
+Chrome 160.0.8195.19 was in an Early Stable rollout for a small Windows and
+macOS cohort as of December 11. The December 8 security bulletin remained the
+broad desktop baseline reviewed for this upgrade. [Chrome Early Stable bulletin](https://chromereleases.googleblog.com/2026/12/early-stable-update-for-desktop_01645175185.html?hl=en)
+
 ## Verification
 
 The first native run refused Chrome 158.0.8127.108 because it was below the floor. With user approval, Google's updater installed Chrome 159.0.8154.59. Browser tests, sandboxed navigation, interactive snapshots, loopback proxy routing, and cookie and localStorage replay then passed. The stock Chrome stealth diagnostic returned 27 passes and four failures. The user approved installing the local snapshot with those results disclosed, and the original binary and bundle pointer were backed up.

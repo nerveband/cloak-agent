@@ -73,7 +73,7 @@ export const STRUCTURAL_ROLES = new Set([
 
 export function buildSelector(role: string, name?: string): string {
   if (name) {
-    return `getByRole('${role}', { name: "${name}", exact: true })`;
+    return `getByRole('${role}', { name: ${JSON.stringify(name)}, exact: true })`;
   }
   return `getByRole('${role}')`;
 }
@@ -132,28 +132,23 @@ export function removeNthFromNonDuplicates(
 // Parse a single ARIA tree line
 // ---------------------------------------------------------------------------
 
-const LINE_RE = /^(\s*-\s*)(\w+)(?:\s+"([^"]*)")?(.*)$/;
+const LINE_RE = /^(\s*-\s*)([\w-]+)(?:\s+"((?:[^"\\]|\\.)*)")?/;
 
 interface ParsedLine {
-  indent: string;
   role: string;
   name?: string;
-  rest: string;
   depth: number;
 }
 
 function parseLine(line: string): ParsedLine | null {
   const m = line.match(LINE_RE);
   if (!m) return null;
-  const indent = m[1];
   // Depth is determined by leading whitespace (each level = 2 spaces typically)
-  const leadingSpaces = line.match(/^(\s*)/)?.[1].length ?? 0;
+  const leadingSpaces = m[1].indexOf('-');
   const depth = Math.floor(leadingSpaces / 2);
   return {
-    indent,
     role: m[2],
-    name: m[3],       // may be undefined if no quoted string
-    rest: m[4] ?? '',
+    name: m[3] === undefined ? undefined : JSON.parse(`"${m[3]}"`),
     depth,
   };
 }
@@ -189,7 +184,7 @@ export function processAriaTree(
       continue;
     }
 
-    const { role, name, rest, depth } = parsed;
+    const { role, name, depth } = parsed;
 
     // maxDepth filter
     if (options.maxDepth !== undefined && depth > options.maxDepth) {
@@ -197,64 +192,18 @@ export function processAriaTree(
     }
 
     const isInteractive = INTERACTIVE_ROLES.has(role);
-    const isContent = CONTENT_ROLES.has(role);
-    const isStructural = STRUCTURAL_ROLES.has(role);
-
-    if (options.interactive) {
-      // Interactive mode: only interactive elements, flattened, with refs
-      if (!isInteractive) continue;
-
-      const refId = nextRef();
-      const nth = trackRoleName(tracker, role, name, refId);
-      refs[refId] = {
-        selector: buildSelector(role, name),
-        role,
-        ...(name !== undefined && { name }),
-        nth,
-      };
-
-      // Flatten — no indentation
-      const nameStr = name !== undefined ? ` "${name}"` : '';
-      outputLines.push(`- ${role}${nameStr}${rest} [ref=${refId}]`);
-    } else if (options.compact) {
-      // Compact mode: skip unnamed structural, assign refs to interactive + named content
-      if (isStructural && !name) continue;
-
-      const shouldRef = isInteractive || (isContent && name !== undefined);
-      if (shouldRef) {
-        const refId = nextRef();
-        const nth = trackRoleName(tracker, role, name, refId);
-        refs[refId] = {
-          selector: buildSelector(role, name),
-          role,
-          ...(name !== undefined && { name }),
-          nth,
-        };
-        const nameStr = name !== undefined ? ` "${name}"` : '';
-        outputLines.push(`${parsed.indent}${role}${nameStr}${rest} [ref=${refId}]`);
-      } else {
-        const nameStr = name !== undefined ? ` "${name}"` : '';
-        outputLines.push(`${parsed.indent}${role}${nameStr}${rest}`);
-      }
-    } else {
-      // Full mode: keep everything, assign refs to interactive + named content elements
-      const shouldRef = isInteractive || (isContent && name !== undefined);
-      if (shouldRef) {
-        const refId = nextRef();
-        const nth = trackRoleName(tracker, role, name, refId);
-        refs[refId] = {
-          selector: buildSelector(role, name),
-          role,
-          ...(name !== undefined && { name }),
-          nth,
-        };
-        const nameStr = name !== undefined ? ` "${name}"` : '';
-        outputLines.push(`${parsed.indent}${role}${nameStr}${rest} [ref=${refId}]`);
-      } else {
-        const nameStr = name !== undefined ? ` "${name}"` : '';
-        outputLines.push(`${parsed.indent}${role}${nameStr}${rest}`);
-      }
+    if (options.interactive && !isInteractive) continue;
+    if (!options.interactive && options.compact && !name && STRUCTURAL_ROLES.has(role)) continue;
+    if (!isInteractive && !(name !== undefined && CONTENT_ROLES.has(role))) {
+      outputLines.push(line);
+      continue;
     }
+    const refId = nextRef();
+    refs[refId] = {
+      selector: buildSelector(role, name), role, ...(name !== undefined && { name }),
+      nth: trackRoleName(tracker, role, name, refId),
+    };
+    outputLines.push(`${options.interactive ? line.trimStart() : line} [ref=${refId}]`);
   }
 
   removeNthFromNonDuplicates(refs, tracker);
@@ -316,16 +265,31 @@ export function getSnapshotStats(
 // than adding properties or attributes to the page.
 await selectors.register('cloakref', () => {
   const elements = new Map<string, Element>();
+  let generation = '';
+  let writes = 0;
   const query = (root: Node, selector: string): Element | null => {
     if (selector.startsWith('bind:') && root.nodeType === 1) {
-      for (const [id, element] of elements) {
-        if (!element.isConnected) elements.delete(id);
+      const [, nextGeneration, ref] = selector.split(':');
+      if (generation !== nextGeneration) {
+        generation = nextGeneration;
+        elements.clear();
+        writes = 0;
       }
-      elements.set(selector.slice(5), root as Element);
+      if (!elements.has(ref) && ++writes % 256 === 0) {
+        for (const [id, element] of elements) {
+          if (!element.isConnected) elements.delete(id);
+        }
+      }
+      elements.set(ref, root as Element);
       return root as Element;
     }
     const element = elements.get(selector);
-    return element?.isConnected && (root.nodeType === 9 ? element.ownerDocument === root : root.contains(element)) ? element : null;
+    if (!element) return null;
+    if (!element.isConnected) {
+      elements.delete(selector);
+      return null;
+    }
+    return (root.nodeType === 9 ? element.ownerDocument === root : root.contains(element)) ? element : null;
   };
   return { query, queryAll(root: Node, selector: string) {
     const element = query(root, selector);
@@ -336,7 +300,7 @@ await selectors.register('cloakref', () => {
 const identities = new WeakMap<Page | Frame, { generation: number; handle: JSHandle<WeakMap<Element, string>> }>();
 
 async function cursorSnapshot(scope: Locator, ids: JSHandle<WeakMap<Element, string>>,
-  maxDepth: number | undefined, refs: Record<string, RefData>): Promise<string> {
+  maxDepth: number | undefined, refs: Record<string, RefData>, generation: number): Promise<string> {
   const candidates = await scope.evaluateHandle((root, limit) => {
     const nativeSelector = 'a[href],button,input,textarea,select,summary,[role="button"],[role="link"],[role="tab"],[role="checkbox"],[role="radio"],[role="switch"],[role="textbox"]';
     const matches: Array<{ element: Element; kind: string; hints: string[]; name: string }> = [];
@@ -378,7 +342,7 @@ async function cursorSnapshot(scope: Locator, ids: JSHandle<WeakMap<Element, str
           return { ref, kind: item.kind, name: item.name, hints: item.hints };
         }, { ids, proposed: nextRef() });
         if (refs[ref]) continue;
-        await element.asElement()?.$$eval(`cloakref=bind:${ref}`, () => null);
+        await element.asElement()?.$$eval(`cloakref=bind:${generation}:${ref}`, () => null);
         refs[ref] = { role: 'generic', name, selector: `cloakref=${ref}` };
         lines.push(`- generic${name ? ` ${JSON.stringify(name)}` : ''} [ref=${ref}] ${kind} [${hints.join(', ')}]`);
       } finally {
@@ -408,40 +372,47 @@ export async function getEnhancedSnapshot(
   if (scopes.length === 0) throw new Error('Snapshot selector did not match any elements.');
   const refs: Record<string, RefData> = {};
   const trees: string[] = [];
+  const ids = identity.handle;
   for (const scope of scopes) {
-    const ariaTree = await scope.ariaSnapshot();
+    const ariaTree = await scope.ariaSnapshot({ depth: options.maxDepth });
     const temporary: Record<string, RefData> = {};
-    let tree = processAriaTree(ariaTree, temporary, options);
-    for (const [candidate, data] of Object.entries(temporary)) {
-      let locator = scope.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined);
-      // A selected root can itself be interactive.
-      locator = scope.and(page.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined)).or(locator);
-      if (data.nth !== undefined) locator = locator.nth(data.nth - 1);
-      const element = await locator.elementHandle();
-      if (!element) throw new Error('Element changed during snapshot. Run snapshot again.');
-      try {
-        const { ref, href } = await element.evaluate((node, { ids, proposed, includeHref }) => {
-          let id = ids.get(node);
-          if (!id) {
-            id = proposed;
-            ids.set(node, id);
-          }
-          const href = includeHref && node instanceof HTMLAnchorElement ? node.href : undefined;
-          return { ref: id, href };
-        }, { ids: identity.handle, proposed: candidate, includeHref: options.urls && data.role === 'link' });
-        // Bind the captured node itself, so replacement between these calls
-        // cannot transfer its ref to a fresh role/name match.
-        await element.$$eval(`cloakref=bind:${ref}`, () => null);
+    const tree = processAriaTree(ariaTree, temporary, options);
+    const candidates = Object.entries(temporary);
+    const replacements = new Map<string, string>();
+    const batchSize = 24;
+    for (let offset = 0; offset < candidates.length; offset += batchSize) {
+      const batch = candidates.slice(offset, offset + batchSize);
+      const bindings = await Promise.allSettled(batch.map(async ([candidate, data]) => {
+        const role = data.role as Parameters<Locator['getByRole']>[0];
+        const roleOptions = { name: data.name ?? '', exact: true };
+        let target = scope.getByRole(role, roleOptions);
+        // A selected root can itself be interactive.
+        if (options.selector) target = scope.and(page.getByRole(role, roleOptions)).or(target);
+        if (data.nth !== undefined) target = target.nth(data.nth - 1);
+        const element = await target.elementHandle();
+        try {
+          const binding = await element.evaluate((node, { ids, proposed, includeHref }) => {
+            const ref = ids.get(node) ?? proposed;
+            ids.set(node, ref);
+            return { ref, href: includeHref && node instanceof HTMLAnchorElement ? node.href : undefined };
+          }, { ids, proposed: candidate, includeHref: options.urls && data.role === 'link' });
+          // Bind the captured node itself, even if a new element takes its place.
+          await element.$$eval(`cloakref=bind:${generation}:${binding.ref}`, () => null);
+          return { candidate, data, ...binding };
+        } finally {
+          await element.dispose();
+        }
+      }));
+      for (const binding of bindings) {
+        if (binding.status === 'rejected') throw binding.reason;
+        const { candidate, data, ref, href } = binding.value;
         refs[ref] = data;
-        const attributes = href ? `stable-ref=${ref}, url=${href}` : `stable-ref=${ref}`;
-        tree = tree.replace(new RegExp(`\\[ref=${candidate}\\]$`, 'm'), () => `[${attributes}]`);
-      } finally {
-        await element.dispose();
+        replacements.set(candidate, href ? `[ref=${ref}, url=${href}]` : `[ref=${ref}]`);
       }
     }
-    if (tree) trees.push(tree.replaceAll('[stable-ref=', '[ref='));
+    if (tree) trees.push(tree.replace(/\[ref=(e\d+)\]$/gm, (match, candidate) => replacements.get(candidate) ?? match));
     if (options.cursor) {
-      const cursor = await cursorSnapshot(scope, identity.handle, options.maxDepth, refs);
+      const cursor = await cursorSnapshot(scope, ids, options.maxDepth, refs, generation);
       if (cursor) trees.push(cursor);
     }
   }

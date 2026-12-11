@@ -143,6 +143,16 @@ func TestParseArgs_TabIDsLabelsAndNetworkFilters(t *testing.T) {
 	assertEq(t, requests, "status", "2xx")
 }
 
+func TestParseArgs_SnapshotText(t *testing.T) {
+	m, err := ParseArgs([]string{"snapshot", "-i", "--text"})
+	if err != nil || m["action"] != "snapshot" || m["textOnly"] != true || m["interactive"] != true {
+		t.Fatalf("snapshot text parse = %v, %v", m, err)
+	}
+	if _, err := ParseArgs([]string{"snapshot", "--text", "--delta"}); err == nil {
+		t.Fatal("snapshot text requires a full tree without revision metadata")
+	}
+}
+
 func TestParseArgs_OpenWithWrapperOptions(t *testing.T) {
 	m, err := ParseArgs([]string{"open", "example.com", "--proxy", "socks5://127.0.0.1:1080",
 		"--proxy-bypass", "127.0.0.1", "--no-stealth-args", "--timezone-id", "America/Chicago",

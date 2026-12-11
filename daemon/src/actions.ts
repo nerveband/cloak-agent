@@ -477,6 +477,7 @@ export async function executeCommand(
 
       case 'snapshot': {
         if (command.dryRun) return dryRun(id, 'Capture accessibility snapshot of current page');
+        if (command.textOnly && (command.delta || command.full)) throw new Error('Snapshot text output cannot be combined with delta or full baselines.');
         const opts = {
           interactive: command.interactive,
           maxDepth: command.maxDepth,
@@ -488,6 +489,7 @@ export async function executeCommand(
         const frame = browser.getFrame();
         const { tree, refs } = await browser.getSnapshot(opts);
         lastCommandSnapshot.set(browser.getPage(), { frame, options: opts, tree });
+        if (command.textOnly) return successResponse(id, tree);
         const stats = getSnapshotStats(tree, refs);
         if (!command.delta && !command.full) return successResponse(id, { tree, stats });
         const key = JSON.stringify(opts);

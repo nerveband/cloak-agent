@@ -9,6 +9,8 @@
   rules. Keep proxy credentials out of Chromium command-line arguments.
 - Add snapshot and image comparisons, annotation, tab lifecycle and isolated
   windows, encrypted session restore, response bodies, and WCAG diagnostics.
+- Resolve snapshot refs in bounded batches, limit extraction with `--depth`,
+  and return the actionable tree alone with `snapshot --text`.
 
 - Add managed browser state files with list, count summaries, rename and
   cleanup. Named state files use the same cookie and storage replay as explicit

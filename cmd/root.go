@@ -795,6 +795,7 @@ Inspection:
   snapshot --max-depth N         Alias for snapshot -d N
   snapshot --urls                Include link destinations in snapshots
   snapshot --delta [--full]      Return baseline, unchanged revision, or line patch
+  snapshot --text                Return only the tree, with actionable refs
   read [url]                     Read agent-friendly rendered page text
   get title|url|text|html|value  Get page/element info
   get styles <ref>               Get computed styles

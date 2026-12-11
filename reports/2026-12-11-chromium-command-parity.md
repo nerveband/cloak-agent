@@ -17,6 +17,7 @@ This pass adds frame-aware semantic and positional locators, text extraction, to
 | Network and debugging | CORS route fulfillment, response bodies, React diagnostics, vitals, and accessibility audits implemented and checked. |
 | Command contract | Added native protocol aliases, batch, streaming controls, saved flows, recording options, and WebMCP invocation controls. Verified gaps are below. |
 | CloakBrowser launch API | Added local runtime selection, safe overrides, persistent profile paths, license input, and HTTP(S) and SOCKS relay support. |
+| Snapshot performance | Batched ref resolution, kept a per-document ref index, and added tree-only output. |
 
 The official agent-browser binary and the cloak-agent checkout both passed a loopback fixture for positional and placeholder locators, multi-select by label, and HAR text capture. The cloak-agent fixture also saved, listed, summarized, and renamed named state, then replayed its cookie after restarting Chrome and the daemon.
 
@@ -45,6 +46,31 @@ tunneling, direct bypass, SOCKS5 authentication with proxy-side DNS, persistent
 seed reuse, and explicit locale, time zone, and color scheme. Vendor license
 validation and public GeoIP were untested. The current Pro release is below the
 floor, so its native fingerprint and WebRTC behavior cannot be verified here.
+
+The browser-use audit covered parallel acquisition of page state, indexing
+nodes for actions, and returning only relevant interactive data. Cloak-agent
+keeps Playwright's accessibility extraction, batches independent ref
+resolution, applies explicit depth limits during capture, and renders ref
+labels in one pass. It reuses node identities while a document is live. It
+still takes a fresh accessibility snapshot on every call, including delta
+requests, so DOM edits cannot leave cached output stale. [browser-use DOM service](https://github.com/browser-use/browser-use/blob/main/browser_use/dom/service.py)
+
+Local benchmark with system Chrome, 240 interactive controls across 120
+sections, one warmup and five measured CLI runs per mode. Medians include
+command roundtrip time. Output measurements are JSON bytes.
+
+| Command | Before | After | Bytes |
+|---|---:|---:|---:|
+| Interactive snapshot | 1,329 ms | 486 ms | 7,730 |
+| Full snapshot | 2,180 ms | 667 ms | 23,625 |
+| Unchanged interactive delta | 1,477 ms | 447 ms | 160 |
+| Hover by ref | 272 ms | 196 ms | 68 |
+| Interactive snapshot with `--text` | | 455 ms | 7,643 |
+
+Interactive output on this fixture used about a third of full snapshot bytes.
+An unchanged delta omitted the tree. `--text` omits metadata and can print
+the bare tree with `--output human`. Hover timing varied between runs and
+does not establish a change to action latency.
 
 ## Reusable Lessons
 

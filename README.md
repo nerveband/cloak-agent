@@ -115,6 +115,7 @@ cloak-agent keyboard type "hello"        # Type into the focused element
 
 # See what's on the page (interactive elements only)
 cloak-agent snapshot -i
+cloak-agent --output human snapshot -i --text  # Only the actionable tree
 
 # Click something using its ref
 cloak-agent click @e1
