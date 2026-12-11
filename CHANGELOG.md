@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add namespace isolation, domain allowlists, action policies and confirmations,
+  and browser output boundaries and limits. Recover safety settings after a
+  daemon restart.
+- Replay saved flows through direct HTTP, browser fetch, and recorded UI actions.
+  Verify recorded JSON response shapes and report replay attempts.
+- Serve the bundled Chrome DevTools frontend on loopback for the active page,
+  including headless sessions.
+
 - Add local Chromium version pins, dedicated profile directories, color
   scheme, license file support, and controls for default fingerprint args.
   Keep the browser sandbox and minimum version check on every launch.
