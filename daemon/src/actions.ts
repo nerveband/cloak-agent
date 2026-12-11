@@ -105,6 +105,7 @@ function unknownCommandAction(command: never): string {
 export async function executeCommand(
   browser: BrowserManager,
   command: Command,
+  dispatch = (nested: Command): Promise<Response> => executeCommand(browser, nested),
 ): Promise<Response> {
   const { id } = command;
 
@@ -145,7 +146,7 @@ export async function executeCommand(
             : !checked.ok ? errorResponse(input.id, checked.error)
               : daemonActions.has(checked.command.action)
                 ? errorResponse(input.id, `${checked.command.action} cannot run inside a batch`)
-                : await executeCommand(browser, checked.command);
+                : await dispatch(checked.command);
           results.push(response.ok ? { ...identity, success: true, result: response.data, error: null }
             : { ...identity, success: false, result: null, error: response.error });
           if (!response.ok && command.bail) break;

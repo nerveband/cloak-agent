@@ -11,6 +11,7 @@ import { installReactDevTools } from './browser-diagnostics.js';
 import { loadBrowserState } from './browser-state.js';
 import { openCloakContext, resolveStockGeoip, validateSandboxArgs, type SafeLaunchOptions } from './wrapper-runtime.js';
 import { prepareProxy, proxyFromEnvironment } from './launch-proxy.js';
+import { assertDomain } from './domain-policy.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import type { StealthOptions } from './stealth.js';
 import { prepareCATrust, type PreparedCATrust } from './ca-trust.js';
@@ -45,6 +46,7 @@ export interface BrowserLaunchOptions extends StealthOptions {
   colorScheme?: 'light' | 'dark' | 'no-preference';
   launchOptions?: SafeLaunchOptions;
   initScripts?: string[];
+  allowedDomains?: string[];
   extensionPaths?: string[];
   humanize?: boolean;
   humanPreset?: 'default' | 'careful';
@@ -153,6 +155,7 @@ export class BrowserManager {
   private preparedProxy?: Awaited<ReturnType<typeof prepareProxy>>;
   private stockLocaleSettings: { timezone?: string; locale?: string } = {};
   private streamUrl: string | null = null;
+  allowedDomains?: string[];
 
   // ── Query state ─────────────────────────────────────────────────────────
 
@@ -180,6 +183,13 @@ export class BrowserManager {
   // ── Launch ──────────────────────────────────────────────────────────────
 
   async launch(options: BrowserLaunchOptions = {}): Promise<void> {
+    const domains = options.allowedDomains ?? this.allowedDomains;
+    const proxy = proxyFromEnvironment(options.proxy);
+    if (domains && (options.profile || options.userDataDir || options.storageState || options.args?.length ||
+      options.extensionPaths?.length || options.initScripts?.length || options.geoip || options.contextOptions?.storageState ||
+      (typeof proxy === 'object' && proxy?.bypass))) {
+      throw new Error('Allowed domains cannot be combined with profiles, state, browser arguments, extensions, init scripts, GeoIP, or proxy bypass.');
+    }
     if (options.caCert && options.clearCaCert) {
       throw new Error('Cannot use --ca-cert with --no-ca-cert');
     }
@@ -212,10 +222,11 @@ export class BrowserManager {
       }
       const userDataDir = options.userDataDir ?? (options.profile ? ensureProfileDir(options.profile) : undefined);
       if (options.userDataDir) await mkdir(options.userDataDir, { recursive: true, mode: 0o700 });
-      preparedProxy = await prepareProxy(proxyFromEnvironment(options.proxy));
+      preparedProxy = await prepareProxy(proxy, domains);
       const stock = /^Google Chrome\b/i.test(version) || process.platform === 'win32' && !explicitExecutable;
       this.stockLocaleSettings = stock ? { timezone: options.timezone, locale: options.locale } : {};
       const args = buildStealthArgs(options);
+      if (domains) args.push('--disable-quic', '--disable-background-networking', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp');
       if (options.stealthArgs !== false && !args.some(arg => arg.split('=')[0] === '--fingerprint')) {
         args.unshift(fingerprintSeedArg(userDataDir));
       }
@@ -236,6 +247,7 @@ export class BrowserManager {
         ...rawContextOptions,
         ...this.contextSettings,
         ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
+        ...(domains ? { serviceWorkers: 'block' } : {}),
       };
       const launchEnv = preparedCATrust
         ? {
@@ -288,6 +300,7 @@ export class BrowserManager {
       this.isPersistentContext = !!userDataDir;
       const context = await openCloakContext(executablePath, baseOptions, userDataDir);
       this.contexts.push(context);
+      if (domains) await this.restrictContext(context, domains);
       this.registerPage(context.pages()[0] ?? await context.newPage());
 
       for (const context of this.contexts) {
@@ -304,13 +317,32 @@ export class BrowserManager {
       this.selectedExecutable = executablePath;
       this.preparedProxy = preparedProxy;
       this.preparedCATrust = preparedCATrust;
-      this.lastLaunchOptions = { ...options, clearCaCert: undefined };
+      this.lastLaunchOptions = { ...options, allowedDomains: domains, clearCaCert: undefined };
     } catch (error) {
       if (this.contexts.length > 0) await this.close({ preserveLaunchOptions: true }).catch(() => {});
       await preparedProxy?.close().catch(() => {});
       await preparedCATrust?.cleanup();
       throw error;
     }
+  }
+
+  private async restrictContext(context: BrowserContext, domains: string[]) {
+    await context.route('**/*', route => {
+      try { assertDomain(domains, route.request().url()); }
+      catch { return route.abort('blockedbyclient'); }
+      return route.fallback();
+    });
+    await context.routeWebSocket('**/*', socket => {
+      try { assertDomain(domains, socket.url()); }
+      catch { return socket.close({ code: 1008, reason: 'Domain denied by policy' }); }
+      socket.connectToServer();
+    });
+    await context.addInitScript(() => {
+      // Local peer transports bypass the HTTP forward proxy.
+      for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
+        Object.defineProperty(globalThis, key, { value: undefined, configurable: false });
+      }
+    });
   }
 
   async enableReactDiagnostics() {
@@ -640,6 +672,7 @@ export class BrowserManager {
     const options = this.isolatedWindowOptions;
     const context = await openCloakContext(this.selectedExecutable, { ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings } });
     try {
+      if (this.allowedDomains) await this.restrictContext(context, this.allowedDomains);
       await this.applyContextPermissions(context);
       await this.applyLaunchScripts(context, this.lastLaunchOptions?.initScripts);
       await this.applyInitScripts(context);

@@ -110,6 +110,9 @@ func checkTailgateDir() error {
 }
 
 func tailgateKey(session, route string) string {
+	if namespace := os.Getenv("CLOAK_AGENT_NAMESPACE"); namespace != "" {
+		session = namespace + ":" + session
+	}
 	sum := sha256.Sum256([]byte(session + "\x00" + route))
 	return hex.EncodeToString(sum[:8])
 }
@@ -749,6 +752,9 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 			if action == "navigate" && marker {
 				return directRelaunch(flags.Session)
 			}
+		}
+		if command["settings"] != nil {
+			return nil
 		}
 		return ensureDirectProfileLaunch(flags.Session, flags, action)
 	}

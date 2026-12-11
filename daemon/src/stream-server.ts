@@ -152,6 +152,7 @@ export class StreamServer {
   constructor(
     private browser: BrowserManager,
     private port: number,
+    private allowsInput = () => true,
   ) {}
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -250,6 +251,10 @@ export class StreamServer {
     const message = parseStreamMessage(payload);
     if (!message) {
       this.sendError(ws, streamMessageRejection(payload));
+      return;
+    }
+    if (message.type !== 'status' && !this.allowsInput()) {
+      this.sendError(ws, 'Input is disabled while an action policy or domain restriction is active.');
       return;
     }
 

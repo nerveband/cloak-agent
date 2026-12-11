@@ -30,6 +30,12 @@ func Execute(args []string) error {
 	}
 
 	flags, remaining := ParseGlobalFlags(args)
+	if err := loadSafetyFlags(&flags); err != nil {
+		return NewCLIError("validation_error", err.Error(), "Run 'cloak-agent --help' for valid arguments.", false, ExitValidation)
+	}
+	if flags.Namespace != "" {
+		defer setTemporaryEnv("CLOAK_AGENT_NAMESPACE", flags.Namespace)()
+	}
 	if flags.JSONOutput || (!flags.HumanOutput && WantsJSON(args)) {
 		flags.JSONOutput = true
 	}
@@ -130,6 +136,9 @@ func Execute(args []string) error {
 	}
 
 	ensureCommandID(command)
+	if err := applySafetyFlags(command, flags); err != nil {
+		return err
+	}
 	if err := applyGlobalCommandFlags(command, flags); err != nil {
 		return err
 	}
@@ -235,6 +244,12 @@ func Execute(args []string) error {
 		}
 		return fmt.Errorf("invalid response from daemon: %w", err)
 	}
+	if flags.ConfirmInteractive {
+		resp, err = confirmInteractively(resp, flags.Session, timeout)
+		if err != nil {
+			return err
+		}
+	}
 
 	if command["action"] == "batch" && resp.IsSuccess() {
 		results, _ := resp.Data.([]interface{})
@@ -269,9 +284,13 @@ func Execute(args []string) error {
 			// error; a later doctor/stop still fails closed if it cannot verify it.
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
 		}
+		if flags.ContentBoundaries {
+			PrintResponse(resp, flags)
+			return silentExit(ExitInternal)
+		}
 		return NewCLIError("command_failed", resp.Error, "Inspect the command response, re-snapshot stale refs, or run with --dry-run before mutating actions.", false, ExitInternal)
 	}
-	if pendingTailgateRoute != "" {
+	if pendingTailgateRoute != "" && pendingConfirmation(resp.Data) == nil {
 		state, stateErr := readTailgateState(flags.Session)
 		if stateErr != nil {
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
@@ -283,7 +302,7 @@ func Execute(args []string) error {
 			return fmt.Errorf("tailgate launch succeeded but its recovery state could not be recorded")
 		}
 	}
-	if action, _ := command["action"].(string); action == "launch" && pendingTailgateRoute == "" && !flags.DryRun {
+	if action, _ := command["action"].(string); action == "launch" && pendingTailgateRoute == "" && !flags.DryRun && pendingConfirmation(resp.Data) == nil {
 		// Direct launches keep only the named profile in a private per-session
 		// descriptor. Proxy/host material is never persisted here; routed launches
 		// use the separate Tailgate descriptor above.
@@ -292,7 +311,7 @@ func Execute(args []string) error {
 			return fmt.Errorf("direct launch succeeded but its profile state could not be recorded")
 		}
 	}
-	if action, _ := command["action"].(string); action == "close" && !flags.DryRun {
+	if action, _ := command["action"].(string); action == "close" && !flags.DryRun && pendingConfirmation(resp.Data) == nil {
 		if err := cleanupTailgateAfterClose(flags.Session); err != nil {
 			return err
 		}
@@ -480,7 +499,11 @@ func closeAllSessions(flags GlobalFlags) error {
 			continue
 		}
 		if !flags.DryRun {
-			payload, err := json.Marshal(map[string]string{"id": generateID(), "action": "close"})
+			command := map[string]interface{}{"id": generateID(), "action": "close"}
+			if err := applySafetyFlags(command, flags); err != nil {
+				return err
+			}
+			payload, err := json.Marshal(command)
 			if err != nil {
 				return err
 			}
@@ -491,6 +514,15 @@ func closeAllSessions(flags GlobalFlags) error {
 			var result Response
 			if err := json.Unmarshal(raw, &result); err != nil {
 				return fmt.Errorf("read close response for %s: %w", session, err)
+			}
+			if pendingConfirmation(result.Data) != nil {
+				if !flags.ConfirmInteractive {
+					return fmt.Errorf("close session %s is waiting for confirmation", session)
+				}
+				result, err = confirmInteractively(result, session, defaultTimeout)
+				if err != nil {
+					return err
+				}
 			}
 			if !result.IsSuccess() {
 				return fmt.Errorf("close session %s: %s", session, result.Error)
@@ -866,6 +898,13 @@ Updates:
 
 Global Flags:
   --session <name>               Use named session (default: "default")
+  --namespace <name>             Isolate daemon endpoints and saved sessions
+  --allowed-domains <list>       Restrict a local browser to listed hosts
+  --action-policy <path>         Load JSON action allow, deny, and confirm rules
+  --confirm-actions <list>       Require approval for listed actions
+  --confirm-interactive          Prompt on the terminal and deny in pipelines
+  --content-boundaries           Mark page-derived output with a nonce
+  --max-output <chars>           Limit human page output
   --output json                  Stable machine-readable output
   --output human                 Force human output even when stdout is piped
   --json                         Alias for --output json

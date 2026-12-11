@@ -8,7 +8,9 @@ import type { Command } from './protocol.js';
 type StateFileCommand = Extract<Command, { action: 'state_list' | 'state_show' | 'state_rename' | 'state_clear' | 'state_clean' }>;
 
 export function stateDirectory(): string {
-  return join(process.env.CLOAK_AGENT_INSTALL_DIR || join(homedir(), '.cloak-agent'), 'sessions');
+  const root = process.env.CLOAK_AGENT_INSTALL_DIR || join(homedir(), '.cloak-agent');
+  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  return namespace ? join(root, 'namespaces', namespace, 'sessions') : join(root, 'sessions');
 }
 
 export function statePath({ path, sessionName }: { path?: string; sessionName?: string }): string {

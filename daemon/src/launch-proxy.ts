@@ -1,5 +1,6 @@
-import { Server } from 'proxy-chain';
+import { RequestError, Server } from 'proxy-chain';
 import type { BrowserLaunchOptions } from './browser.js';
+import { allowsHost } from './domain-policy.js';
 
 export type LaunchProxy = NonNullable<BrowserLaunchOptions['proxy']>;
 
@@ -15,11 +16,11 @@ export function proxyFromEnvironment(proxy?: LaunchProxy): LaunchProxy | undefin
   };
 }
 
-export async function prepareProxy(proxy?: LaunchProxy) {
-  if (!proxy) return undefined;
+export async function prepareProxy(proxy?: LaunchProxy, domains?: string[]) {
+  if (!proxy && !domains) return undefined;
   const settings = typeof proxy === 'string' ? { server: proxy } : proxy;
-  let url: URL;
-  try {
+  let url: URL | undefined;
+  if (settings) try {
     url = new URL(settings.server.includes('://') ? settings.server : `http://${settings.server}`);
     if (settings.username !== undefined) url.username = settings.username;
     if (settings.password !== undefined) url.password = settings.password;
@@ -28,16 +29,18 @@ export async function prepareProxy(proxy?: LaunchProxy) {
   } catch {
     throw new Error('Invalid proxy URL. Use an HTTP, HTTPS, or SOCKS server address.');
   }
-  if (!url.username && !url.password && (url.protocol === 'http:' || url.protocol === 'https:')) {
-    return { proxy: { server: url.origin, bypass: settings.bypass }, close: async () => {} };
+  if (!domains && url && !url.username && !url.password && (url.protocol === 'http:' || url.protocol === 'https:')) {
+    return { proxy: { server: url.origin, bypass: settings?.bypass }, close: async () => {} };
   }
   // The wrapper normally puts native proxy credentials in Chromium flags.
   // Forward locally so stock Chrome and Playwright's request client share the
   // proxy and credentials remain in the daemon process.
-  const origin = url.href;
   const relay = new Server({
     host: '127.0.0.1', port: 0,
-    prepareRequestFunction: () => ({ upstreamProxyUrl: origin }),
+    prepareRequestFunction: ({ hostname }) => {
+      if (domains && !allowsHost(domains, hostname)) throw new RequestError('Domain denied by policy', 403);
+      return { upstreamProxyUrl: url?.href };
+    },
   });
   try {
     await relay.listen();
@@ -45,7 +48,7 @@ export async function prepareProxy(proxy?: LaunchProxy) {
     throw new Error('Could not start the local proxy relay.');
   }
   return {
-    proxy: { server: `http://127.0.0.1:${relay.port}`, bypass: settings.bypass },
+    proxy: { server: `http://127.0.0.1:${relay.port}`, bypass: domains ? '<-loopback>' : settings?.bypass },
     close: () => relay.close(true),
   };
 }

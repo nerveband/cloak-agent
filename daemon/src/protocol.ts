@@ -8,6 +8,11 @@ const base = {
   dryRun: z.boolean().optional(),
   relaunch: z.boolean().optional(),
   captureFlow: z.boolean().optional(),
+  settings: z.strictObject({
+    allowedDomains: z.array(z.string()).optional(),
+    actionPolicy: z.string().optional(),
+    confirmActions: z.string().optional(),
+  }).optional(),
   restore: z.object({ name: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional(), save: z.enum(['auto', 'always', 'never']).optional(),
     checkURL: z.string().optional(), checkText: z.string().optional(), checkFunction: z.string().optional() }).optional(),
 };

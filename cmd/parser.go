@@ -11,31 +11,39 @@ import (
 
 // GlobalFlags holds CLI-wide flags extracted before the subcommand.
 type GlobalFlags struct {
-	Restore        bool
-	RestoreKey     string
-	RestoreOptions map[string]string
-	CaptureFlow    bool
-	Relaunch       bool   // --relaunch
-	Annotate       bool   // --annotate on screenshot
-	Session        string // --session <name>, default "default"
-	JSONOutput     bool   // --json / --output json
-	HumanOutput    bool   // --output human
-	Quiet          bool   // --quiet / -q
-	InputMode      string // --input json
-	InputFile      string // --input-file <path>
-	Timeout        int    // --timeout <ms>
-	Headed         bool   // --headed
-	DryRun         bool   // --dry-run
-	Fields         string // --fields <comma-separated list>
-	Limit          int    // --limit <n>
-	IDOnly         bool   // --id-only
-	CountOnly      bool   // --count
-	Yes            bool   // --yes / -y
-	Tailgate       bool   // --tailgate
-	TailgateRoute  string // --tailgate-route <name>
-	Direct         bool   // --direct: explicitly select direct egress
-	CACert         string // --ca-cert <path>
-	ClearCACert    bool   // --no-ca-cert
+	Namespace          string
+	ActionPolicy       string
+	ConfirmActions     string
+	ConfirmInteractive bool
+	AllowedDomains     string
+	ContentBoundaries  bool
+	MaxOutput          *int
+	FlagError          error
+	Restore            bool
+	RestoreKey         string
+	RestoreOptions     map[string]string
+	CaptureFlow        bool
+	Relaunch           bool   // --relaunch
+	Annotate           bool   // --annotate on screenshot
+	Session            string // --session <name>, default "default"
+	JSONOutput         bool   // --json / --output json
+	HumanOutput        bool   // --output human
+	Quiet              bool   // --quiet / -q
+	InputMode          string // --input json
+	InputFile          string // --input-file <path>
+	Timeout            int    // --timeout <ms>
+	Headed             bool   // --headed
+	DryRun             bool   // --dry-run
+	Fields             string // --fields <comma-separated list>
+	Limit              int    // --limit <n>
+	IDOnly             bool   // --id-only
+	CountOnly          bool   // --count
+	Yes                bool   // --yes / -y
+	Tailgate           bool   // --tailgate
+	TailgateRoute      string // --tailgate-route <name>
+	Direct             bool   // --direct: explicitly select direct egress
+	CACert             string // --ca-cert <path>
+	ClearCACert        bool   // --no-ca-cert
 }
 
 // ParseGlobalFlags extracts global flags from args and returns the remaining
@@ -46,6 +54,34 @@ func ParseGlobalFlags(args []string) (GlobalFlags, []string) {
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--namespace", "--action-policy", "--confirm-actions", "--allowed-domains", "--max-output":
+			flag := args[i]
+			if i+1 == len(args) || strings.HasPrefix(args[i+1], "--") {
+				gf.FlagError = fmt.Errorf("%s requires a value", flag)
+				continue
+			}
+			i++
+			switch flag {
+			case "--namespace":
+				gf.Namespace = args[i]
+			case "--action-policy":
+				gf.ActionPolicy = args[i]
+			case "--confirm-actions":
+				gf.ConfirmActions = args[i]
+			case "--allowed-domains":
+				gf.AllowedDomains = args[i]
+				if strings.Trim(args[i], ", \t\r\n") == "" {
+					gf.FlagError = fmt.Errorf("--allowed-domains must list at least one domain")
+				}
+			case "--max-output":
+				if n, err := strconv.Atoi(args[i]); err == nil && n >= 0 {
+					gf.MaxOutput = &n
+				}
+			}
+		case "--content-boundaries":
+			gf.ContentBoundaries = true
+		case "--confirm-interactive":
+			gf.ConfirmInteractive = true
 		case "--":
 			if len(rest) == 0 {
 				return gf, append(rest, args[i+1:]...)

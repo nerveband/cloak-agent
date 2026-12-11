@@ -513,6 +513,13 @@ The daemon validates all input from agents:
 | Flag | What it does |
 |------|-------------|
 | `--session <name>` | Named session (parallel browsers) |
+| `--namespace <name>` | Isolate daemon endpoints and saved state for the same session name |
+| `--allowed-domains <list>` | Restrict local Chromium egress to comma-separated hosts or wildcard subdomains |
+| `--action-policy <path>` | Read JSON action rules with `default`, `allow`, `deny`, and `confirm` keys |
+| `--confirm-actions <list>` | Park listed actions until `confirm <id>` or `deny <id>` |
+| `--confirm-interactive` | Prompt on the terminal and deny when input is piped |
+| `--content-boundaries` | Add output boundary markers in human mode and `_boundary` in JSON |
+| `--max-output <chars>` | Truncate human output by characters |
 | `--output json` | Stable machine-readable output |
 | `--output human` | Force human output even when stdout is piped |
 | `--json` | Alias for `--output json`; also works as legacy raw-JSON shorthand when followed by a JSON object |

@@ -9,12 +9,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
-import { parseCommand, serializeResponse, successResponse, errorResponse } from './protocol.js';
+import { parseCommand, serializeResponse, successResponse, errorResponse, type Command, type Response } from './protocol.js';
 import { observeFlow } from './flows.js';
 import { saveAutomaticRestore } from './automatic-restore.js';
 import { executeCommand } from './actions.js';
 import { BrowserManager } from './browser.js';
 import { StreamServer } from './stream-server.js';
+import { ActionPolicy } from './action-policy.js';
+import { assertDomain } from './domain-policy.js';
 
 // ---------------------------------------------------------------------------
 // Session management
@@ -55,7 +57,9 @@ export function getAppDir(): string {
  * Respects CLOAK_AGENT_SOCKET_DIR env override.
  */
 export function getSocketDir(): string {
-  return process.env.CLOAK_AGENT_SOCKET_DIR || getAppDir();
+  const base = process.env.CLOAK_AGENT_SOCKET_DIR || getAppDir();
+  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  return namespace ? path.join(base, 'namespaces', namespace, 'run') : base;
 }
 
 /**
@@ -63,6 +67,8 @@ export function getSocketDir(): string {
  * Used on Windows where Unix sockets are unavailable.
  */
 export function getPortForSession(session: string): number {
+  const namespace = process.env.CLOAK_AGENT_NAMESPACE;
+  if (namespace) session = `${namespace}:${session}`;
   const hash = crypto.createHash('sha256').update(session).digest();
   const value = hash.readUInt16BE(0);
   return 49152 + (value % (65535 - 49152 + 1));
@@ -167,7 +173,7 @@ const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list',
   'stealth_binary', 'stealth_license',
   'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop',
   'flow_list', 'flow_steps', 'flow_save', 'session_info', 'stream_enable', 'stream_disable', 'stream_status', 'webmcp_cancel', 'webmcp_result',
-  'auth_save', 'auth_list', 'auth_show', 'auth_delete', 'credentials_set', 'credentials_get', 'credentials_list', 'credentials_delete']);
+  'confirm', 'deny', 'auth_save', 'auth_list', 'auth_show', 'auth_delete', 'credentials_set', 'credentials_get', 'credentials_list', 'credentials_delete']);
 
 // ---------------------------------------------------------------------------
 // Environment-driven launch options
@@ -228,13 +234,113 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
 
   // Create browser manager
   const browserManager = new BrowserManager();
-  let streamServer: StreamServer | null = new StreamServer(browserManager, 0);
+  const policy = new ActionPolicy();
+  policy.configure({
+    allowedDomains: process.env.CLOAK_AGENT_ALLOWED_DOMAINS?.split(','),
+    actionPolicy: process.env.CLOAK_AGENT_ACTION_POLICY,
+    confirmActions: process.env.CLOAK_AGENT_CONFIRM_ACTIONS,
+  });
+  let streamServer: StreamServer | null = new StreamServer(browserManager, 0, () => !policy.enabled);
   let streamPort: number | null = await streamServer.start();
   let explicitStream = false;
   let streamOperation = Promise.resolve();
   const streamStatus = () => ({ enabled: streamServer !== null, port: streamPort,
     connected: browserManager.isLaunched(), screencasting: browserManager.isScreencasting() });
   fs.writeFileSync(getStreamPortFile(session), String(streamPort), 'utf-8');
+
+  let needsRestrictedRelaunch = false;
+  let commandQueue: Promise<unknown> = Promise.resolve();
+  const dispatch = async (command: Command, approved = new Set<string>()): Promise<Response> => {
+    try {
+      needsRestrictedRelaunch = policy.configure(command.settings) && browserManager.isLaunched() || needsRestrictedRelaunch;
+      const blocked = await policy.evaluate(command, approved);
+      if (blocked) return blocked;
+      if (policy.domains) {
+        if (command.restore || ['cdp', 'inspect', 'state_load', 'addinitscript', 'addscript'].includes(command.action)) {
+          throw new Error(`Allowed domains does not permit ${command.restore ? 'session restore' : command.action}.`);
+        }
+        if ('url' in command && command.url) assertDomain(policy.domains, command.url,
+          browserManager.isLaunched() ? browserManager.getPage().url() : undefined);
+        if (command.action === 'diff_url') {
+          assertDomain(policy.domains, command.url1);
+          assertDomain(policy.domains, command.url2);
+        }
+      }
+      if (!command.dryRun && (command.action === 'confirm' || command.action === 'deny')) {
+        const result = await policy.resolve(command, dispatch);
+        if (result) return result;
+      }
+      if (!command.dryRun) {
+        if (needsRestrictedRelaunch && browserManager.isLaunched()) {
+          await browserManager.close({ preserveLaunchOptions: true });
+        }
+        browserManager.allowedDomains = policy.domains;
+        needsRestrictedRelaunch = false;
+        if (!browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
+          const launch = parseCommand(JSON.stringify({ ...buildAutoLaunchOptions(),
+            ...browserManager.getLastLaunchOptions(), id: command.id, action: 'launch' }));
+          if (!launch.ok) return errorResponse(command.id, launch.error);
+          const result = await executeCommand(browserManager, launch.command);
+          if (!result.ok) return result;
+        }
+      }
+      let result;
+      if (command.dryRun) result = await executeCommand(browserManager, command);
+      else if (command.action === 'session_info') {
+        result = successResponse(command.id, { session });
+      } else if (['stream_enable', 'stream_disable', 'stream_status', 'screencast_start', 'screencast_stop'].includes(command.action)) {
+        const operation = streamOperation.then(async () => {
+          switch (command.action) {
+            case 'stream_enable': {
+              if (explicitStream && streamServer) throw new Error('Streaming is already enabled for this session');
+              if (!streamServer || (command.port && command.port !== streamPort)) {
+                const candidate = new StreamServer(browserManager, command.port ?? 0, () => !policy.enabled);
+                const port = await candidate.start();
+                try {
+                  await streamServer?.stop();
+                  fs.writeFileSync(getStreamPortFile(session), String(port), 'utf-8');
+                } catch (error) {
+                  await candidate.stop().catch(() => {});
+                  throw error;
+                }
+                streamServer = candidate;
+                streamPort = port;
+              }
+              explicitStream = true;
+              return streamStatus();
+            }
+            case 'stream_disable':
+              if (!streamServer) throw new Error('Streaming is not enabled for this session');
+              await streamServer.stop();
+              streamServer = null;
+              streamPort = null;
+              fs.rmSync(getStreamPortFile(session), { force: true });
+              return { disabled: true };
+            case 'screencast_start': {
+              if (browserManager.isScreencasting()) throw new Error('Screencast already active');
+              const { format, quality, maxWidth, maxHeight } = command;
+              const options = { ...(format && { format }), ...(quality !== undefined && { quality }),
+                ...(maxWidth && { maxWidth }), ...(maxHeight && { maxHeight }) };
+              if (streamServer) await streamServer.startScreencast(options);
+              else await browserManager.startScreencast(() => {}, undefined, options);
+              return { screencasting: true };
+            }
+            case 'screencast_stop':
+              if (streamServer) await streamServer.stopScreencast();
+              await browserManager.stopScreencast();
+              return { screencasting: false };
+            default:
+              return streamStatus();
+          }
+        });
+        streamOperation = operation.then(() => {}, () => {});
+        result = successResponse(command.id, await operation);
+      } else result = await observeFlow(browserManager, command, () => executeCommand(browserManager, command, nested => dispatch(nested)));
+      return result;
+    } catch (error) {
+      return errorResponse(command.id, error instanceof Error ? error.message : String(error));
+    }
+  };
 
   // Create TCP/Unix server
   const server = net.createServer((socket: net.Socket) => {
@@ -274,98 +380,19 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         const success = parsed as import('./protocol.js').ParseSuccess;
         const command = success.command;
 
-        // Auto-launch browser if needed
-        if (!command.dryRun && !browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
-          try {
-            const launchOpts = buildAutoLaunchOptions();
-            const launchResult = await executeCommand(browserManager, {
-              id: command.id,
-              action: 'launch' as const,
-              ...launchOpts,
-            } as any);
-            if (!launchResult.ok) {
-              socket.write(serializeResponse(launchResult) + '\n');
-              continue;
-            }
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            const resp = errorResponse(command.id, `Auto-launch failed: ${msg}`);
-            socket.write(serializeResponse(resp) + '\n');
-            continue;
-          }
-        }
-
-        // Schema actions can be handled without a browser
-        // (executeCommand handles this internally)
-
-        try {
-          let result;
-          if (command.dryRun) result = await executeCommand(browserManager, command);
-          else if (command.action === 'session_info') {
-            result = successResponse(command.id, { session });
-          } else if (['stream_enable', 'stream_disable', 'stream_status', 'screencast_start', 'screencast_stop'].includes(command.action)) {
-            const operation = streamOperation.then(async () => {
-              switch (command.action) {
-                case 'stream_enable': {
-                  if (explicitStream && streamServer) throw new Error('Streaming is already enabled for this session');
-                  if (!streamServer || (command.port && command.port !== streamPort)) {
-                    const candidate = new StreamServer(browserManager, command.port ?? 0);
-                    const port = await candidate.start();
-                    try {
-                      await streamServer?.stop();
-                      fs.writeFileSync(getStreamPortFile(session), String(port), 'utf-8');
-                    } catch (error) {
-                      await candidate.stop().catch(() => {});
-                      throw error;
-                    }
-                    streamServer = candidate;
-                    streamPort = port;
-                  }
-                  explicitStream = true;
-                  return streamStatus();
-                }
-                case 'stream_disable':
-                  if (!streamServer) throw new Error('Streaming is not enabled for this session');
-                  await streamServer.stop();
-                  streamServer = null;
-                  streamPort = null;
-                  fs.rmSync(getStreamPortFile(session), { force: true });
-                  return { disabled: true };
-                case 'screencast_start': {
-                  if (browserManager.isScreencasting()) throw new Error('Screencast already active');
-                  const { format, quality, maxWidth, maxHeight } = command;
-                  const options = { ...(format && { format }), ...(quality !== undefined && { quality }),
-                    ...(maxWidth && { maxWidth }), ...(maxHeight && { maxHeight }) };
-                  if (streamServer) await streamServer.startScreencast(options);
-                  else await browserManager.startScreencast(() => {}, undefined, options);
-                  return { screencasting: true };
-                }
-                case 'screencast_stop':
-                  if (streamServer) await streamServer.stopScreencast();
-                  await browserManager.stopScreencast();
-                  return { screencasting: false };
-                default:
-                  return streamStatus();
-              }
-            });
-            streamOperation = operation.then(() => {}, () => {});
-            result = successResponse(command.id, await operation);
-          } else result = await observeFlow(browserManager, command, () => executeCommand(browserManager, command));
-          const resp = serializeResponse(result);
-
-          // For close action: send response, then shut down
-          if (command.action === 'close' && !command.dryRun) {
-            socket.write(resp + '\n', () => {
-              gracefulShutdown(server, browserManager, streamServer, session);
-            });
-            continue;
-          }
-
-          socket.write(resp + '\n');
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const resp = errorResponse(command.id, msg);
-          socket.write(resp + '\n');
+        const run = () => dispatch(command);
+        const result = command.settings || policy.enabled
+          ? await (commandQueue = commandQueue.then(run, run))
+          : await run();
+        const closeCompleted = (response: Response): boolean => {
+          if (!response.ok || typeof response.data !== 'object' || response.data === null) return false;
+          const data = response.data as { closed?: boolean; confirmed?: boolean; result?: Response };
+          return data.closed === true || data.confirmed === true && !!data.result && closeCompleted(data.result);
+        };
+        if ((command.action === 'close' || command.action === 'confirm') && closeCompleted(result)) {
+          socket.write(serializeResponse(result) + '\n', () => gracefulShutdown(server, browserManager, streamServer, session));
+        } else {
+          socket.write(serializeResponse(result) + '\n');
         }
       }
     });
@@ -388,7 +415,12 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
       server.listen(sockPath, '127.0.0.1', () => resolve());
     } else {
       // Unix socket
-      server.listen(sockPath, () => resolve());
+      server.listen(sockPath, () => {
+        try {
+          fs.chmodSync(sockPath, 0o600);
+          resolve();
+        } catch (error) { reject(error); }
+      });
     }
   });
 
