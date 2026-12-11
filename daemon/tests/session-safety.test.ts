@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager } from '../src/browser.js';
 import { executeCommand } from '../src/actions.js';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -133,6 +133,63 @@ describe('session page safety', () => {
     const root = await browser.getSnapshot({ selector: '#scope > div > button', interactive: true });
     expect(root.tree).toContain('Inside');
     expect(Object.keys(root.refs)).toHaveLength(1);
+  });
+
+  it('assigns distinct stable refs to equally named controls in multiple scopes', async () => {
+    await browser.getPage().evaluate(() => {
+      document.body.innerHTML = '<section class="scope"><button id="a">Same</button></section><section class="scope"><button id="b">Same</button></section>';
+    });
+    const options = { selector: '.scope', interactive: true };
+    const first = await browser.getSnapshot(options);
+    const refs = Object.keys(first.refs);
+    expect(refs).toHaveLength(2);
+    const ids = await Promise.all(refs.map(ref => browser.getLocatorForRef(ref).getAttribute('id')));
+    expect(ids).toEqual(['a', 'b']);
+    expect(await browser.getSnapshot(options)).toEqual(first);
+  });
+
+  it('sets a scoped cookie with HTTP-only and SameSite attributes', async () => {
+    const response = await executeCommand(browser, {
+      id: 'cookie',
+      action: 'cookies_set',
+      cookies: [{ name: 'parity_test', value: 'fixture', secure: true, httpOnly: true, sameSite: 'Strict' }],
+    });
+    expect(response).toMatchObject({ ok: true, data: { set: 1 } });
+    expect(await browser.getContext().cookies('https://review.invalid/')).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'parity_test', httpOnly: true, sameSite: 'Strict', secure: true })]),
+    );
+  });
+
+  it('saves a download triggered by a command and another completed before the wait', async () => {
+    const page = browser.getPage();
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = 'data:text/plain,download-proof';
+      link.download = 'proof.txt';
+      link.id = 'download-proof';
+      link.textContent = 'Download proof';
+      document.body.replaceChildren(link);
+    });
+    const directory = await mkdtemp(join(tmpdir(), 'cloak-download-test-'));
+    const direct = join(directory, 'direct.txt');
+    const delayed = join(directory, 'delayed.txt');
+    try {
+      const triggered = await executeCommand(browser, {
+        id: 'direct', action: 'download', selector: '#download-proof', path: direct, timeout: 5_000,
+      });
+      expect(triggered.ok, triggered.ok ? undefined : triggered.error).toBe(true);
+      const [completed] = await Promise.all([
+        page.waitForEvent('download'), page.locator('#download-proof').click(),
+      ]);
+      await completed.path();
+      expect(await executeCommand(browser, {
+        id: 'delayed', action: 'waitfordownload', path: delayed,
+      })).toMatchObject({ ok: true, data: { path: delayed } });
+      expect(await readFile(direct, 'utf8')).toBe('download-proof');
+      expect(await readFile(delayed, 'utf8')).toBe('download-proof');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('returns a delta baseline, unchanged revision, reconstructible patch, and forced full tree', async () => {

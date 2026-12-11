@@ -518,6 +518,29 @@ export async function executeCommand(
       // Wait
       // =====================================================================
 
+      case 'download':
+      case 'waitfordownload': {
+        if (command.dryRun) return dryRun(id, 'Wait for a browser download');
+        const path = command.path === undefined ? undefined : validateFilePath(command.path);
+        const page = browser.getPage();
+        const locator = command.action === 'download'
+          ? resolveLocator(command.selector, browser, page) : undefined;
+        const download = await browser.waitForDownload(page, command.timeout ?? 25_000, locator);
+        if (path === undefined) {
+          return successResponse(id, { path: await download.path(), filename: download.suggestedFilename() });
+        }
+        await fs.mkdir(dirname(path), { recursive: true });
+        const directory = await fs.mkdtemp(join(dirname(path), '.cloak-download-'));
+        try {
+          const temporary = join(directory, 'download');
+          await download.saveAs(temporary);
+          await fs.rename(temporary, path);
+        } finally {
+          await fs.rm(directory, { recursive: true, force: true });
+        }
+        return successResponse(id, { path, filename: download.suggestedFilename() });
+      }
+
       case 'wait': {
         if (command.dryRun) {
           if (command.selector) {
@@ -772,9 +795,22 @@ export async function executeCommand(
       case 'cookies_set': {
         if (command.dryRun) return dryRun(id, `Set ${command.cookies.length} cookie(s)`);
         const ctx = browser.getContext();
-        await ctx.addCookies(
-          command.cookies as Parameters<BrowserContext['addCookies']>[0],
-        );
+        const cookies = command.cookies.map(cookie => {
+          if (cookie.domain) {
+            if (cookie.url) throw new Error('Choose either a cookie URL or a domain.');
+            return { ...cookie, path: cookie.path ?? '/' };
+          }
+          const url = new URL(cookie.url ?? browser.getPage().url());
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+            throw new Error('Cookie URL must use HTTP or HTTPS.');
+          }
+          if (cookie.path !== undefined) {
+            const { url: _url, ...attributes } = cookie;
+            return { ...attributes, domain: url.hostname };
+          }
+          return { ...cookie, url: cookie.url ? url.href : url.origin };
+        });
+        await ctx.addCookies(cookies);
         return successResponse(id, { set: command.cookies.length });
       }
 

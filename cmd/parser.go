@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -514,12 +515,34 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		return m, nil
 
 	// ── wait ────────────────────────────────────────────────────────────
+	case "download":
+		if len(rest) != 2 {
+			return nil, fmt.Errorf("download requires a selector and an output path")
+		}
+		path, err := filepath.Abs(rest[1])
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"action": "download", "selector": rest[0], "path": path}, nil
 	case "wait":
 		if len(rest) < 1 {
 			return nil, fmt.Errorf("wait requires an argument")
 		}
 		// Check for flag-based waits first.
 		switch rest[0] {
+		case "--download":
+			if len(rest) > 2 || (len(rest) == 2 && strings.HasPrefix(rest[1], "--")) {
+				return nil, fmt.Errorf("wait --download accepts one optional output path")
+			}
+			command := map[string]interface{}{"action": "waitfordownload"}
+			if len(rest) == 2 {
+				path, err := filepath.Abs(rest[1])
+				if err != nil {
+					return nil, err
+				}
+				command["path"] = path
+			}
+			return command, nil
 		case "--text":
 			if len(rest) < 2 {
 				return nil, fmt.Errorf("wait --text requires a value")
@@ -596,14 +619,14 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			return map[string]interface{}{"action": "cookies_get"}, nil
 		}
 		switch rest[0] {
-		case "set":
-			if len(rest) < 3 {
-				return nil, fmt.Errorf("cookies set requires a name and value")
+		case "get":
+			command := map[string]interface{}{"action": "cookies_get"}
+			if len(rest) > 1 {
+				command["urls"] = rest[1:]
 			}
-			return map[string]interface{}{
-				"action":  "cookies_set",
-				"cookies": []map[string]string{{"name": rest[1], "value": rest[2]}},
-			}, nil
+			return command, nil
+		case "set":
+			return parseCookieArgs(rest[1:])
 		case "clear":
 			return map[string]interface{}{"action": "cookies_clear"}, nil
 		default:
@@ -1144,6 +1167,50 @@ func semanticLocatorNeedsValue(subaction string) bool {
 // parseRecordArgs maps `record start|restart <path> [--fps N]` and
 // `record stop` onto the daemon's recording actions. Path extension and fps
 // range are validated by the daemon so the CLI and JSON surfaces agree.
+func parseCookieArgs(args []string) (map[string]interface{}, error) {
+	if len(args) < 2 || strings.HasPrefix(args[0], "--") {
+		return nil, fmt.Errorf("cookies set requires a name and value")
+	}
+	cookie := map[string]interface{}{"name": args[0], "value": args[1]}
+	for i := 2; i < len(args); i++ {
+		flag := args[i]
+		switch flag {
+		case "--http-only", "--httpOnly":
+			cookie["httpOnly"] = true
+			continue
+		case "--secure":
+			cookie["secure"] = true
+			continue
+		case "--url", "--domain", "--path", "--same-site", "--sameSite", "--expires":
+		default:
+			return nil, fmt.Errorf("unknown cookies set argument: %s", flag)
+		}
+		if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") || args[i+1] == "" {
+			return nil, fmt.Errorf("%s requires a value", flag)
+		}
+		i++
+		value := args[i]
+		switch flag {
+		case "--same-site", "--sameSite":
+			switch value {
+			case "Strict", "Lax", "None":
+				cookie["sameSite"] = value
+			default:
+				return nil, fmt.Errorf("--same-site requires Strict, Lax, or None")
+			}
+		case "--expires":
+			expires, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("--expires requires a Unix timestamp in seconds")
+			}
+			cookie["expires"] = expires
+		default:
+			cookie[strings.TrimPrefix(flag, "--")] = value
+		}
+	}
+	return map[string]interface{}{"action": "cookies_set", "cookies": []map[string]interface{}{cookie}}, nil
+}
+
 func parseRecordArgs(rest []string) (map[string]interface{}, error) {
 	if len(rest) < 1 {
 		return nil, fmt.Errorf("record requires a subcommand")

@@ -344,35 +344,41 @@ export async function getEnhancedSnapshot(
     identity = { generation, handle: await page.evaluateHandle(() => new WeakMap<Element, string>()) };
     identities.set(page, identity);
   }
-  const scope = page.locator(options.selector ?? ':root');
-  const ariaTree = await scope.ariaSnapshot();
-  const temporary: Record<string, RefData> = {};
-  let tree = processAriaTree(ariaTree, temporary, options);
+  const locator = page.locator(options.selector ?? ':root');
+  const scopes = options.selector ? await locator.all() : [locator];
+  if (scopes.length === 0) throw new Error('Snapshot selector did not match any elements.');
   const refs: Record<string, RefData> = {};
-  for (const [candidate, data] of Object.entries(temporary)) {
-    let locator = scope.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined);
-    // A selected root can itself be interactive.
-    locator = scope.and(page.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined)).or(locator);
-    if (data.nth !== undefined) locator = locator.nth(data.nth - 1);
-    const element = await locator.elementHandle();
-    if (!element) throw new Error('Element changed during snapshot. Run snapshot again.');
-    try {
-      const ref = await element.evaluate((node, { ids, proposed }) => {
-        let id = ids.get(node);
-        if (!id) {
-          id = proposed;
-          ids.set(node, id);
-        }
-        return id;
-      }, { ids: identity.handle, proposed: candidate });
-      // Bind the captured node itself, so replacement between these calls
-      // cannot transfer its ref to a fresh role/name match.
-      await element.$$eval(`cloakref=bind:${ref}`, () => null);
-      refs[ref] = data;
-      tree = tree.replace(`[ref=${candidate}]`, `[stable-ref=${ref}]`);
-    } finally {
-      await element.dispose();
+  const trees: string[] = [];
+  for (const scope of scopes) {
+    const ariaTree = await scope.ariaSnapshot();
+    const temporary: Record<string, RefData> = {};
+    let tree = processAriaTree(ariaTree, temporary, options);
+    for (const [candidate, data] of Object.entries(temporary)) {
+      let locator = scope.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined);
+      // A selected root can itself be interactive.
+      locator = scope.and(page.getByRole(data.role as any, data.name !== undefined ? { name: data.name, exact: true } : undefined)).or(locator);
+      if (data.nth !== undefined) locator = locator.nth(data.nth - 1);
+      const element = await locator.elementHandle();
+      if (!element) throw new Error('Element changed during snapshot. Run snapshot again.');
+      try {
+        const ref = await element.evaluate((node, { ids, proposed }) => {
+          let id = ids.get(node);
+          if (!id) {
+            id = proposed;
+            ids.set(node, id);
+          }
+          return id;
+        }, { ids: identity.handle, proposed: candidate });
+        // Bind the captured node itself, so replacement between these calls
+        // cannot transfer its ref to a fresh role/name match.
+        await element.$$eval(`cloakref=bind:${ref}`, () => null);
+        refs[ref] = data;
+        tree = tree.replace(`[ref=${candidate}]`, `[stable-ref=${ref}]`);
+      } finally {
+        await element.dispose();
+      }
     }
+    if (tree) trees.push(tree.replaceAll('[stable-ref=', '[ref='));
   }
-  return { tree: tree.replaceAll('[stable-ref=', '[ref='), refs };
+  return { tree: trees.join('\n'), refs };
 }

@@ -194,11 +194,28 @@ cloak-agent set media dark             # Dark color scheme
 cloak-agent set media light            # Light color scheme
 ```
 
+## Downloads
+
+```bash
+cloak-agent download @e1 ./report.pdf
+cloak-agent click @e2
+cloak-agent wait --download ./receipt.pdf
+```
+
+The wait can claim a download that already finished in the current tab. With no
+output path, it returns Chrome's temporary download path, which expires when the
+browser context closes.
+
 ## Cookies and storage
+
+Cookie writes default to the current HTTP or HTTPS origin. Use `--url` for
+another URL, or `--domain` with an optional `--path`. The CLI also accepts
+`--secure` and `--expires` (Unix seconds).
 
 ```bash
 cloak-agent cookies                    # Get all cookies
-cloak-agent cookies set name value     # Set cookie
+cloak-agent cookies set name value --http-only --same-site Strict
+cloak-agent cookies get https://example.com
 cloak-agent cookies clear              # Clear all cookies
 cloak-agent storage local              # Get all localStorage
 cloak-agent storage local key          # Get specific key
@@ -413,7 +430,7 @@ first response includes `tree`, `revision`, and `baseline: true`. An unchanged
 response includes `unchanged: true` and the same revision. Changed responses
 include `baseRevision` and `delta: {start, deleteCount, lines}`. Apply that splice
 to the previous tree's newline-separated lines. `start` is zero-based. `--full`
-returns a fresh full baseline. Navigation, tab changes, and frame changes reset
+returns a fresh full baseline. A selector can match multiple roots. Navigation, tab changes, and frame changes reset
 refs and require a fresh baseline. History retains at most sixteen option sets.
 
 Refs keep their identity while the same DOM element survives. A detached or

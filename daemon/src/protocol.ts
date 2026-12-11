@@ -172,6 +172,9 @@ const webmcp_call = z.object({ ...base, action: z.literal('webmcp_call'), name: 
 
 // --- Wait ---
 const wait = z.object({ ...base, action: z.literal('wait'), timeout: z.number().optional(), selector: z.string().optional(), state: z.enum(['attached', 'detached', 'visible', 'hidden']).optional() });
+const downloadTimeout = z.number().int().positive().optional();
+const download = z.object({ ...base, action: z.literal('download'), selector: z.string(), path: z.string().min(1), timeout: downloadTimeout });
+const waitfordownload = z.object({ ...base, action: z.literal('waitfordownload'), path: z.string().min(1).optional(), timeout: downloadTimeout });
 const waitforurl = z.object({ ...base, action: z.literal('waitforurl'), url: z.string(), timeout: z.number().optional() });
 const waitforloadstate = z.object({ ...base, action: z.literal('waitforloadstate'), state: z.enum(['load', 'domcontentloaded', 'networkidle']).optional(), timeout: z.number().optional() });
 const waitforfunction = z.object({ ...base, action: z.literal('waitforfunction'), expression: z.string(), timeout: z.number().optional() });
@@ -201,7 +204,16 @@ const frame = z.object({ ...base, action: z.literal('frame'), selector: z.string
 
 // --- Cookies / Storage ---
 const cookies_get = z.object({ ...base, action: z.literal('cookies_get'), urls: z.array(z.string()).optional() });
-const cookies_set = z.object({ ...base, action: z.literal('cookies_set'), cookies: z.array(z.object({ name: z.string(), value: z.string(), url: z.string().optional(), domain: z.string().optional(), path: z.string().optional() })) });
+const cookies_set = z.object({
+  ...base,
+  action: z.literal('cookies_set'),
+  cookies: z.array(z.object({
+    name: z.string(), value: z.string(), url: z.string().optional(),
+    domain: z.string().optional(), path: z.string().optional(), expires: z.number().optional(),
+    httpOnly: z.boolean().optional(), secure: z.boolean().optional(),
+    sameSite: z.enum(['Strict', 'Lax', 'None']).optional(),
+  })),
+});
 const cookies_clear = z.object({ ...base, action: z.literal('cookies_clear') });
 const storageType = z.enum(['local', 'session']).default('local');
 const storage_get = z.object({ ...base, action: z.literal('storage_get'), type: storageType, key: z.string().optional() });
@@ -282,7 +294,7 @@ const allSchemas = [
   // Evaluate / CDP
   evaluate, read, cdp,
   // Wait
-  wait, waitforurl, waitforloadstate, waitforfunction,
+  wait, waitforurl, waitforloadstate, waitforfunction, download, waitfordownload,
   // Scroll
   scroll, scrollintoview,
   // Element info
@@ -481,7 +493,7 @@ function safetyMetadata(action: string): Record<string, boolean | string> {
     'offline', 'emulatemedia', 'state_load', 'highlight', 'trace_start',
     'trace_stop', 'recording_start', 'recording_restart', 'recording_stop', 'fingerprint_rotate',
     'profile_create', 'cdp', 'webmcp_call', 'evaluate', 'pushstate',
-    'keyboard_type', 'keyboard_inserttext', 'frame', 'state_save',
+    'keyboard_type', 'keyboard_inserttext', 'frame', 'state_save', 'download', 'waitfordownload',
     'profiler_start', 'profiler_stop', 'screenshot', 'pdf', 'read', 'console', 'errors',
   ]);
   const destructive = new Set(['close', 'tab_close', 'cookies_clear', 'storage_clear', 'unroute', 'fingerprint_rotate']);

@@ -1,6 +1,6 @@
 // BrowserManager — lifecycle, snapshots, tabs, and state for CloakBrowser + Playwright.
 
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator } from 'playwright-core';
 import { launchContext, launchPersistentContext } from 'cloakbrowser';
 import { buildStealthArgs, ensureProfileDir } from './stealth.js';
 import { assertPatchedChromium, fingerprintSeedArg, resolveBrowserExecutable } from './browser-runtime.js';
@@ -345,11 +345,45 @@ export class BrowserManager {
     this.activeFrame = null;
   }
 
+  private readonly downloads = new WeakMap<Page, Download[]>();
+
+  async waitForDownload(page: Page, timeout: number, trigger?: Locator): Promise<Download> {
+    const queue = this.downloads.get(page);
+    if (!queue) throw new Error('Page closed before the download started.');
+    if (!trigger) {
+      const pending = queue.shift();
+      if (pending) return pending;
+    }
+    let accepting = true;
+    const next = page.waitForEvent('download', {
+      timeout,
+      predicate: candidate => {
+        const index = queue.indexOf(candidate);
+        if (!accepting || index < 0) return false;
+        queue.splice(index, 1);
+        return true;
+      },
+    });
+    if (!trigger) return next;
+    try {
+      const [download] = await Promise.all([next, trigger.click({ timeout })]);
+      return download;
+    } finally {
+      accepting = false;
+    }
+  }
+
   private registerPage(page: Page): void {
     if (this.pages.includes(page)) return;
     this.pages.push(page);
     this.tabIds.set(page, `t${this.nextTabId++}`);
     this.setupPageListeners(page);
+    const downloads: Download[] = [];
+    this.downloads.set(page, downloads);
+    page.on('download', download => {
+      if (downloads.length === 32) downloads.shift();
+      downloads.push(download);
+    });
     const setup = this.applyStoredPageState(page);
     this.pageSetup.set(page, setup);
     void setup.catch(error => {

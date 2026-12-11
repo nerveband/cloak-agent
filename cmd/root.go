@@ -157,7 +157,7 @@ func Execute(args []string) error {
 	if timeout == 0 {
 		timeout = defaultTimeout
 	}
-	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") {
+	if action, _ := command["action"].(string); strings.HasPrefix(action, "webmcp_") || action == "download" || action == "waitfordownload" {
 		if flags.Timeout > 0 {
 			command["timeout"] = flags.Timeout
 		}

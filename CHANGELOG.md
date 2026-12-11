@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Capture all matching snapshot scopes and keep each element's ref stable.
+  Scope cookie reads by URL and preserve cookie attributes on writes.
+- Save a download by clicking a ref or wait for a download already in progress.
+
 - Restore cookies, localStorage, and IndexedDB with `state load`. Save state
   files atomically with owner-only permissions on Unix.
 

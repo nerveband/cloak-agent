@@ -915,3 +915,22 @@ func TestClickButtonAndModifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestParseScopedCookies(t *testing.T) {
+	command, err := ParseArgs([]string{
+		"cookies", "set", "fixture", "value", "--url", "https://example.com",
+		"--http-only", "--secure", "--same-site", "Strict", "--expires", "1839000000",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := command["cookies"].([]map[string]interface{})
+	assertEq(t, cookies[0], "url", "https://example.com")
+	assertEq(t, cookies[0], "httpOnly", true)
+	assertEq(t, cookies[0], "secure", true)
+	assertEq(t, cookies[0], "sameSite", "Strict")
+	assertEq(t, cookies[0], "expires", 1839000000)
+	if _, err := ParseArgs([]string{"cookies", "set", "fixture", "value", "--same-site", "invalid"}); err == nil {
+		t.Fatal("expected an invalid SameSite value to fail")
+	}
+}
