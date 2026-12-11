@@ -18,7 +18,7 @@ import (
 	"github.com/nerveband/cloak-agent/cmd/update"
 )
 
-var Version = "0.6.0"
+var Version = "0.7.0"
 
 func Execute(args []string) error {
 	if handled, err := dispatchInstalled(args); handled || err != nil {

@@ -121,7 +121,12 @@ jobs:
 
   release:
     name: Publish verified tag
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') &&
+          needs.platform-unit.result == 'success' &&
+          needs.release-snapshot.result == 'success' &&
+          (needs.linux-browser-integration.result == 'success' ||
+           (vars.CLOAKBROWSER_CI_ENABLED != 'true' && needs.linux-browser-integration.result == 'skipped')) }}
     needs: [platform-unit, linux-browser-integration, release-snapshot]
     runs-on: ubuntu-latest
     permissions:

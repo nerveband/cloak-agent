@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-11)
 
 - Require the installed CloakBrowser Pro Chromium and reject stock Chrome.
   Use the vendor's 158.0.8127.36.1 release as the supported baseline.
