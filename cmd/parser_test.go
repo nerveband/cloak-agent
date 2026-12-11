@@ -893,3 +893,25 @@ func TestSnapshotAndConditionalScreenshotOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestClickButtonAndModifiers(t *testing.T) {
+	for _, action := range []string{"click", "dblclick"} {
+		command, err := ParseArgs([]string{action, "@e1", "--button", "middle", "--modifiers", "ctrl,Shift"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertEq(t, command, "action", action)
+		assertEq(t, command, "button", "middle")
+		assertEq(t, command, "modifiers", []string{"Control", "Shift"})
+	}
+	for _, args := range [][]string{
+		{"click", "@e1", "--button"},
+		{"click", "@e1", "--button", "back"},
+		{"dblclick", "@e1", "--modifiers", "shift,unknown"},
+		{"dblclick", "@e1", "--unknown"},
+	} {
+		if _, err := ParseArgs(args); err == nil {
+			t.Errorf("expected invalid click arguments to fail: %v", args)
+		}
+	}
+}

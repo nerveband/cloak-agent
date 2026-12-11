@@ -24,6 +24,19 @@ cloak-agent close                         # Close browser and stop daemon
 
 Launch accepts agent-friendly runtime flags like `--profile`, `--proxy`, `--timezone`, `--locale`, `--viewport`, `--geoip`, `--humanize`, `--human-preset`, `--human-config`, `--fingerprint-seed`, `--platform`, `--gpu-vendor`, `--gpu-renderer`, `--user-agent`, `--executable-path`, `--storage-state`, `--ignore-https-errors`, `--ca-cert`, `--no-ca-cert`, `--context-options`, and repeatable `--arg`.
 
+Set a proxy when launching a named session.
+
+```bash
+cloak-agent --session proxied launch https://example.com --proxy http://proxy.example:8080
+cloak-agent --session proxied snapshot -i
+cloak-agent --session proxied close
+```
+
+For SOCKS5, pass a URL such as `socks5://127.0.0.1:1080`. Set
+`CLOAK_AGENT_PROXY` before starting a fresh daemon to configure auto-launch.
+`CLOAK_AGENT_PROXY_BYPASS` provides a bypass list for that proxy. For per-session
+SSH routing, use [Tailgate](tailgate.md).
+
 Global `--tailgate` selects the private `default` SSH route. `--tailgate-route <name>` selects a named route. Use `tailgate status`, `tailgate doctor`, and `tailgate stop` with the same `--session`. See [tailgate.md](tailgate.md).
 On Linux, `--ca-cert <path>` imports a DER certificate or PEM bundle into a
 private NSS database for the launched browser. It requires `certutil` from
@@ -235,7 +248,13 @@ cloak-agent dialog dismiss             # Dismiss dialog
 cloak-agent dialog status              # Inspect a pending prompt/confirm
 ```
 
+For a click in the active frame, use `click @e1 --button right` or
+`dblclick @e1 --modifiers control,shift`.
+
 ## JavaScript
+
+Use `frame <selector-or-ref>` to enter an iframe from the current frame and
+`frame main` to return to the top level. `eval` runs in the selected frame.
 
 ```bash
 cloak-agent eval "document.title"      # Run JavaScript, return result

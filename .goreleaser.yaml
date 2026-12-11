@@ -52,7 +52,7 @@ archives:
       - scripts/install.ps1
       - docs/tailgate.md
       - docs/commands.md
-      - docs/upstream-sync-2026-10-21.md
+      - docs/upstream-sync-2026-12-11.md
 
 checksum:
   name_template: "checksums.txt"

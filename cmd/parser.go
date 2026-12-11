@@ -206,17 +206,48 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 		return m, nil
 
 	// ── interaction ─────────────────────────────────────────────────────
-	case "click":
+	case "click", "dblclick":
 		if len(rest) < 1 {
-			return nil, fmt.Errorf("click requires a selector")
+			return nil, fmt.Errorf("%s requires a selector", cmd)
 		}
-		return map[string]interface{}{"action": "click", "selector": rest[0]}, nil
-
-	case "dblclick":
-		if len(rest) < 1 {
-			return nil, fmt.Errorf("dblclick requires a selector")
+		command := map[string]interface{}{"action": cmd, "selector": rest[0]}
+		for i := 1; i < len(rest); i++ {
+			flag := rest[i]
+			if flag != "--button" && flag != "--modifiers" {
+				return nil, fmt.Errorf("unknown %s argument: %s", cmd, flag)
+			}
+			if i+1 >= len(rest) {
+				return nil, fmt.Errorf("%s requires a value", flag)
+			}
+			i++
+			value := strings.ToLower(rest[i])
+			if flag == "--button" {
+				switch value {
+				case "left", "middle", "right":
+					command["button"] = value
+				default:
+					return nil, fmt.Errorf("invalid mouse button: %s", rest[i])
+				}
+				continue
+			}
+			var modifiers []string
+			for _, modifier := range strings.Split(value, ",") {
+				switch strings.TrimSpace(modifier) {
+				case "alt":
+					modifiers = append(modifiers, "Alt")
+				case "control", "ctrl":
+					modifiers = append(modifiers, "Control")
+				case "meta", "cmd", "command", "super":
+					modifiers = append(modifiers, "Meta")
+				case "shift":
+					modifiers = append(modifiers, "Shift")
+				default:
+					return nil, fmt.Errorf("invalid click modifier: %s", modifier)
+				}
+			}
+			command["modifiers"] = modifiers
 		}
-		return map[string]interface{}{"action": "dblclick", "selector": rest[0]}, nil
+		return command, nil
 
 	case "fill":
 		if len(rest) < 2 {

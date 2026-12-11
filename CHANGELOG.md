@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Review agent-browser releases through v0.45.0. Enter nested iframes by selector
+  or snapshot ref and run `eval` in the selected frame. Preserve keys like
+  `__proto__` and the empty string in storage reads. Expose mouse buttons and
+  held modifiers for `click` and `dblclick`.
+
 - Raise the Chromium floor to 159.0.8154.58 for the December 8 Chrome Stable
   security update, including CVE-2026-147933. System Chrome continues to run
   with its sandbox enabled. The current CloakBrowser Pro build, 158.0.8127.36.1,

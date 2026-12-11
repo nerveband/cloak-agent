@@ -494,9 +494,8 @@ export async function executeCommand(
       // =====================================================================
 
       case 'evaluate': {
-        if (command.dryRun) return dryRun(id, 'Evaluate JavaScript expression in page context');
-        const page = browser.getPage();
-        const result = await page.evaluate(command.expression);
+        if (command.dryRun) return dryRun(id, 'Evaluate JavaScript expression in the selected frame');
+        const result = await browser.getFrame().evaluate(command.expression);
         return successResponse(id, { result });
       }
 
@@ -750,8 +749,9 @@ export async function executeCommand(
           browser.setActiveFrame(null);
           return successResponse(id, { frame: 'main' });
         }
-        const handle = await browser.getPage().locator(command.selector).elementHandle();
-        const frame = await handle?.contentFrame();
+        const locator = resolveLocator(command.selector, browser, browser.getFrame());
+        const handle = await locator.elementHandle();
+        const frame = await handle.contentFrame().finally(() => handle.dispose());
         if (!frame) return errorResponse(id, `Selector "${command.selector}" is not an iframe`);
         browser.setActiveFrame(frame);
         return successResponse(id, { frame: command.selector, url: frame.url() });
@@ -792,7 +792,7 @@ export async function executeCommand(
           );
         }
         const page = browser.getPage();
-        if (command.key) {
+        if (command.key !== undefined) {
           const value = await page.evaluate(
             ({ kind, key }) => (kind === 'local' ? localStorage : sessionStorage).getItem(key),
             { kind: command.type, key: command.key },
@@ -801,7 +801,7 @@ export async function executeCommand(
         }
         const all = await page.evaluate((kind) => {
           const store = kind === 'local' ? localStorage : sessionStorage;
-          const result: Record<string, string> = {};
+          const result: Record<string, string> = Object.create(null);
           for (let i = 0; i < store.length; i++) {
             const k = store.key(i);
             if (k !== null) result[k] = store.getItem(k) ?? '';
