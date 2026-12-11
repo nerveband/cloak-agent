@@ -4,6 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import fs from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { PNG } from 'pngjs';
 import type { Page, Frame, BrowserContext, Locator } from 'playwright-core';
 import { devices } from 'playwright-core';
@@ -1036,17 +1037,29 @@ export async function executeCommand(
         if (command.dryRun) return dryRun(id, `Save browser state to "${command.path}"`);
         const validPath = validateFilePath(command.path);
         const ctx = browser.getContext();
-        await ctx.storageState({ path: validPath });
+        const state = await ctx.storageState({ indexedDB: true });
+        const directory = await fs.mkdtemp(join(dirname(validPath), '.cloak-state-'));
+        try {
+          const temporary = join(directory, 'state.json');
+          await fs.writeFile(temporary, JSON.stringify(state, null, 2), { mode: 0o600 });
+          await fs.rename(temporary, validPath);
+        } finally {
+          await fs.rm(directory, { recursive: true, force: true });
+        }
         return successResponse(id, { path: validPath });
       }
 
       case 'state_load': {
         if (command.dryRun) return dryRun(id, `Load browser state from "${command.path}"`);
-        return successResponse(id, {
-          message:
-            'Storage state must be applied at browser launch. Use `launch` with the `profile` option, or close and relaunch with the state file path. The state file path has been noted.',
-          path: command.path,
-        });
+        const validPath = validateFilePath(command.path);
+        const context = browser.getContext();
+        try {
+          await context.setStorageState(validPath);
+        } catch {
+          throw new Error('Could not restore storage state. Check that the file exists and contains a valid browser state.');
+        }
+        browser.invalidateSnapshotState();
+        return successResponse(id, { path: validPath, loaded: true });
       }
 
       // =====================================================================

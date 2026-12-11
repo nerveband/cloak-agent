@@ -266,9 +266,15 @@ cloak-agent cdp Runtime.evaluate '{"expression":"document.title","returnByValue"
 ## State management
 
 ```bash
-cloak-agent state save auth.json       # Save cookies, localStorage, sessionStorage
-cloak-agent state load auth.json       # Load saved state (set before navigating)
+cloak-agent state save auth.json       # Save cookies, localStorage, and IndexedDB
+cloak-agent state load auth.json       # Replace storage in the current context
+cloak-agent launch https://example.com --storage-state auth.json
 ```
+
+Reload the page after applying a saved state to a running context. State files
+contain login material. Keep them private. They omit open tabs and
+`sessionStorage`. For persistent browsing data on the same machine, relaunch
+with the same `--profile` name.
 
 ## Tracing and recording
 

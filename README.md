@@ -360,7 +360,7 @@ cloak-agent wait --load networkidle # Wait for network idle
 
 # State
 cloak-agent state save auth.json    # Save session
-cloak-agent state load auth.json    # Restore session
+cloak-agent state load auth.json    # Restore cookies and site storage
 
 # JavaScript / CDP
 cloak-agent eval "document.title"

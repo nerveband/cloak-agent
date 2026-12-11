@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserManager } from '../src/browser.js';
 import { executeCommand } from '../src/actions.js';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Native browser regressions, run in the browser integration job.
 describe('session page safety', () => {
@@ -13,6 +16,32 @@ describe('session page safety', () => {
     await browser.getPage().goto('https://review.invalid/');
   }, 60000);
   afterEach(async () => { await browser.close(); }, 60000);
+
+  it('restores saved cookies and local storage in the running browser context', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'cloak-state-test-'));
+    const path = join(directory, 'state.json');
+    const page = browser.getPage();
+    try {
+      await page.evaluate(() => {
+        document.cookie = 'test_session=saved; Secure';
+        localStorage.setItem('resume', 'saved');
+      });
+      expect(await executeCommand(browser, { id: 'save', action: 'state_save', path })).toMatchObject({ ok: true });
+      if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+      await browser.getContext().clearCookies();
+      await page.evaluate(() => localStorage.clear());
+
+      expect(await executeCommand(browser, { id: 'load', action: 'state_load', path }))
+        .toMatchObject({ ok: true, data: { loaded: true } });
+      await page.reload();
+      expect(await page.evaluate(() => localStorage.getItem('resume'))).toBe('saved');
+      expect(await browser.getContext().cookies()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'test_session', value: 'saved' })]),
+      );
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it('rejects refs on tab creation, switching, closing, and navigation', async () => {
     const first = browser.getPage();

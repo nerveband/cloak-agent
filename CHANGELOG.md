@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore cookies, localStorage, and IndexedDB with `state load`. Save state
+  files atomically with owner-only permissions on Unix.
+
 - Review agent-browser releases through v0.45.0. Enter nested iframes by selector
   or snapshot ref and run `eval` in the selected frame. Preserve keys like
   `__proto__` and the empty string in storage reads. Expose mouse buttons and
