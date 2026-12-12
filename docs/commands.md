@@ -14,7 +14,7 @@ Refs like `@e1` come from `snapshot -i`. They change on navigation, so always re
 
 ```bash
 cloak-agent open <url>                    # Navigate to URL
-cloak-agent launch [url] [launch flags]   # Launch browser/session with explicit CloakBrowser options
+cloak-agent launch [url] [launch flags]   # Launch with --backend cloakbrowser|aliasmode|apostate|auto
 cloak-agent open <url> --wait networkidle # Wait for network idle after navigation
 cloak-agent back                          # Go back
 cloak-agent forward                       # Go forward
@@ -59,6 +59,27 @@ cloak-agent tailgate import --route browser-harness
 config path is `$CLOAK_AGENT_TAILGATE_CONFIG`, then
 `$XDG_CONFIG_HOME/cloak-agent/tailgate.json`, then
 `~/.config/cloak-agent/tailgate.json` (with a legacy fallback when present).
+
+
+### Backend selection
+
+`--backend cloakbrowser|aliasmode|apostate|auto` (or `CLOAK_AGENT_BACKEND`
+before the daemon starts) selects the Chromium engine. CloakBrowser is the
+default. `auto` resolves to AliasMode where it publishes a build and Apostate on
+Linux ARM64. `launch` responses and `doctor` report the effective backend,
+version, and executable.
+
+```bash
+cloak-agent launch https://example.com --backend aliasmode
+CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
+cloak-agent profile create shop --backend=aliasmode
+```
+
+AliasMode needs `CLOAK_AGENT_ALIASMODE_PATH` or
+`~/.cloak-agent/backends/aliasmode/current.json`. Apostate resolves its own
+browser through the SDK. Profiles are separated by backend, and one persistent
+profile accepts one writer. Options an engine cannot honor fail before launch
+with the flag name; CloakBrowser-only options require `--backend cloakbrowser`.
 
 ## Snapshots
 

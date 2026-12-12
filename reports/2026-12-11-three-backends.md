@@ -114,6 +114,27 @@ The live suites are opt-in: `CLOAK_AGENT_LIVE_BACKENDS=1
 CLOAK_AGENT_LIVE_BACKEND=aliasmode|apostate npx vitest run
 tests/backend-live.test.ts --project unit`.
 
+## Release and install verification
+
+`goreleaser release --snapshot --clean` produced darwin arm64/amd64, linux
+arm64/amd64, and windows amd64 archives. `shasum -a 256 -c checksums.txt`
+passed for all five, and the archives carry `daemon/dist`, the release manifests,
+and install scripts. The Windows ZIP was inspected, not executed.
+
+The darwin arm64 archive was extracted and installed with both
+`CLOAK_AGENT_INSTALL_DIR` and `CLOAK_AGENT_LINK_DIR` pointed at temporary
+directories. The installer installed 28 production packages, exposed the link,
+and the installed binary reported the snapshot version and the `backend` schema
+enum. From that install, CloakBrowser 158.0.8127.36.1 and Apostate
+155.0.8059.31 launched and closed; AliasMode 159.0.8154.34 launched after
+restarting the daemon with `CLOAK_AGENT_ALIASMODE_PATH` set, because daemon
+environment is fixed at spawn. The temporary install, link, and socket
+directories were removed afterward.
+
+The repository skill (`skills/SKILL.md`) and `docs/commands.md` now document backend
+selection, per-engine profiles, the unsupported-flag behavior, and the relevant
+environment variables. No release tag was created or published.
+
 ## Observed limits and untested targets
 
 - Cookie rows written by AliasMode on this macOS host are encrypted but no
