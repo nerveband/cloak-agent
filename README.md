@@ -47,6 +47,8 @@ CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
 `--backend auto` picks AliasMode where it publishes a build and Apostate on
 Linux ARM64, where AliasMode does not. The launch response and
 `cloak-agent doctor` report the effective backend, version, and executable.
+Environment variables are read per command, so a warm daemon still honors a
+later `CLOAK_AGENT_BACKEND` or engine path.
 
 ### AliasMode Chromium
 
@@ -59,7 +61,8 @@ the asset against `SHA256SUMS.txt`, then point the daemon at the binary:
 export CLOAK_AGENT_ALIASMODE_PATH=/path/to/Chromium.app/Contents/MacOS/Chromium
 ```
 
-Alternatively, write `~/.cloak-agent/backends/aliasmode/current.json` with
+Without either setting, the daemon finds a build extracted under
+`~/.cloak-agent/backends/aliasmode`. Alternatively, write `current.json` with
 `{"executable": "..."}`. The build must match the host architecture.
 
 ### Apostate

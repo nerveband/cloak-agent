@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -237,4 +238,35 @@ func addLaunchArg(m map[string]interface{}, arg string) {
 		return
 	}
 	m["args"] = []string{arg}
+}
+
+// applyBackendEnvironment lets CLOAK_AGENT_BACKEND and the per-engine path
+// variables take effect per command instead of only when the daemon starts.
+func applyBackendEnvironment(m map[string]interface{}) {
+	action, _ := m["action"].(string)
+	if action != "launch" && action != "navigate" {
+		return
+	}
+	backend, _ := m["backend"].(string)
+	if backend == "" {
+		backend = strings.TrimSpace(os.Getenv("CLOAK_AGENT_BACKEND"))
+		if backend != "" {
+			m["backend"] = backend
+		}
+	}
+	if _, ok := m["executablePath"]; ok {
+		return
+	}
+	path := ""
+	switch backend {
+	case "aliasmode":
+		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_ALIASMODE_PATH"))
+	case "apostate":
+		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_APOSTATE_PATH"))
+	case "", "cloakbrowser", "auto":
+		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_EXECUTABLE_PATH"))
+	}
+	if path != "" {
+		m["executablePath"] = path
+	}
 }

@@ -73,6 +73,19 @@ Apostate resolution belongs to the SDK. `CLOAK_AGENT_APOSTATE_PATH` overrides it
 Rejections list every unsupported flag before a process starts and point back
 to `--backend cloakbrowser`.
 
+## Configuration defaults
+
+`--backend` works per command. `CLOAK_AGENT_BACKEND`, `CLOAK_AGENT_ALIASMODE_PATH`,
+`CLOAK_AGENT_APOSTATE_PATH`, and `CLOAK_AGENT_EXECUTABLE_PATH` are read by the Go
+CLI on every launch or open and forwarded in the request, so a daemon started
+before the variables were set still honors them. No restart is required.
+
+AliasMode resolves an explicit path first, then the environment, then
+`~/.cloak-agent/backends/aliasmode/current.json`, then a bounded scan of
+`~/.cloak-agent/backends/aliasmode` for an extracted build. Apostate resolves its
+own browser through the SDK. A plain `open` inherits the selected backend through
+the navigate request.
+
 ## Profiles, locking, cleanup
 
 CloakBrowser keeps `~/.cloak-agent/profiles/<name>`. AliasMode and Apostate use
@@ -92,8 +105,8 @@ Host: m1pro-server, macOS arm64 (darwin 27.2.0). Gate: `server-pressure gate
 | - | - |
 | `go test ./...` | pass |
 | `go build ./...` | pass |
-| `npx vitest run` (full daemon suite) | 23 files, 177 passed, 8 skipped |
-| New backend unit tests (`tests/backends.test.ts`) | 19 passed |
+| `npx vitest run` (full daemon suite) | 23 files, 178 passed, 8 skipped |
+| New backend unit tests (`tests/backends.test.ts`) | 20 passed |
 | Live AliasMode suite (`tests/backend-live.test.ts`) | 4 passed |
 | Live Apostate suite | 4 passed |
 | CLI launch, default backend | `cloakbrowser` 158.0.8127.36.1 |

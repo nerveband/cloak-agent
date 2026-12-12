@@ -1237,3 +1237,24 @@ func TestInspectCommand(t *testing.T) {
 		t.Fatal("inspect accepted a fixed port")
 	}
 }
+
+func TestApplyBackendEnvironment(t *testing.T) {
+	t.Setenv("CLOAK_AGENT_BACKEND", "aliasmode")
+	t.Setenv("CLOAK_AGENT_ALIASMODE_PATH", "/opt/aliasmode/Chromium")
+
+	m := map[string]interface{}{"action": "navigate", "url": "https://example.com"}
+	applyBackendEnvironment(m)
+	assertEq(t, m, "backend", "aliasmode")
+	assertEq(t, m, "executablePath", "/opt/aliasmode/Chromium")
+
+	explicit := map[string]interface{}{"action": "launch", "backend": "apostate", "executablePath": "/opt/apostate/node"}
+	applyBackendEnvironment(explicit)
+	assertEq(t, explicit, "backend", "apostate")
+	assertEq(t, explicit, "executablePath", "/opt/apostate/node")
+
+	ignored := map[string]interface{}{"action": "snapshot"}
+	applyBackendEnvironment(ignored)
+	if _, ok := ignored["backend"]; ok {
+		t.Fatal("snapshot must not gain a backend")
+	}
+}

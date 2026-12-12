@@ -305,8 +305,14 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         browserManager.allowedDomains = policy.domains;
         needsRestrictedRelaunch = false;
         if (!browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
+          const requested = 'backend' in command || 'executablePath' in command
+            ? {
+                ...('backend' in command && command.backend ? { backend: command.backend } : {}),
+                ...('executablePath' in command && command.executablePath ? { executablePath: command.executablePath } : {}),
+              }
+            : {};
           const launch = parseCommand(JSON.stringify({ ...buildAutoLaunchOptions(),
-            ...browserManager.getLastLaunchOptions(), id: command.id, action: 'launch' }));
+            ...browserManager.getLastLaunchOptions(), ...requested, id: command.id, action: 'launch' }));
           if (!launch.ok) return errorResponse(command.id, launch.error);
           const result = await executeCommand(browserManager, launch.command);
           if (!result.ok) return result;

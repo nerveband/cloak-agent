@@ -121,6 +121,8 @@ const launch = z.object({
 const navigate = z.object({
   ...base,
   action: z.literal('navigate'),
+  backend: backendEnum.optional(),
+  executablePath: z.string().optional(),
   enable: enabledFeatures,
   url: z.string(),
   waitUntil: waitUntilEnum,

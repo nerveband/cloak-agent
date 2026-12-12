@@ -50,6 +50,9 @@ archives:
       - scripts/install.sh
       - scripts/uninstall.sh
       - scripts/install.ps1
+      - src: skills/*.md
+        dst: skills
+        strip_parent: true
       - docs/tailgate.md
       - docs/commands.md
       - docs/upstream-sync-2026-12-11.md

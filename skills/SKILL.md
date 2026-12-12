@@ -51,7 +51,7 @@ cloak-agent stealth status
 ## Browser backends
 
 CloakBrowser stays the default. Pick another engine per launch with
-`--backend`, or set `CLOAK_AGENT_BACKEND` before the daemon starts:
+`--backend`, or set `CLOAK_AGENT_BACKEND` in the CLI environment:
 
 ```bash
 cloak-agent launch https://example.com --backend aliasmode
@@ -62,7 +62,7 @@ cloak-agent launch https://example.com --backend auto
 | Value | Engine | Notes |
 |-------|--------|-------|
 | `cloakbrowser` | CloakBrowser Pro | Default; keeps licenses, profiles, and stealth flags |
-| `aliasmode` | AliasMode Chromium | Standalone build; needs `CLOAK_AGENT_ALIASMODE_PATH` or a receipt |
+| `aliasmode` | AliasMode Chromium | Standalone build; auto-discovers under `~/.cloak-agent/backends/aliasmode` |
 | `apostate` | Apostate | Official Node SDK; resolves and verifies its browser |
 | `auto` | AliasMode or Apostate | AliasMode where it builds; Apostate on Linux ARM64 |
 
@@ -84,7 +84,8 @@ cloak-agent launch https://example.com --backend aliasmode --profile shop
 ```
 
 AliasMode Chromium and Apostate are GPL-3.0 projects. Verify AliasMode release
-assets against `SHA256SUMS.txt` before pointing the daemon at them.
+assets against `SHA256SUMS.txt` before extracting them. Environment values are
+read per command, so a running daemon does not need a restart.
 
 ## Tailgate egress
 
@@ -436,7 +437,7 @@ cloak-agent --json '{"action":"navigate","url":"https://example.com","waitUntil"
 | `CLOAK_AGENT_USER_AGENT` | Custom user agent |
 | `CLOAK_AGENT_STATE` | Path to storage state JSON |
 | `CLOAK_AGENT_IGNORE_HTTPS_ERRORS` | Ignore HTTPS errors |
-| `CLOAK_AGENT_BACKEND` | `cloakbrowser`, `aliasmode`, `apostate`, or `auto`; read when a daemon starts |
+| `CLOAK_AGENT_BACKEND` | `cloakbrowser`, `aliasmode`, `apostate`, or `auto`; read on each launch or open |
 | `CLOAK_AGENT_EXECUTABLE_PATH` | Custom CloakBrowser-compatible binary |
 | `CLOAK_AGENT_ALIASMODE_PATH` | AliasMode Chromium executable |
 | `CLOAK_AGENT_APOSTATE_PATH` | Apostate executable override |
