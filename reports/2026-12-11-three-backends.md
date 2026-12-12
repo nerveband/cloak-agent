@@ -167,11 +167,12 @@ report `cloak-agent v0.9.0` and expose `auto` in the launch schema. Existing
 daemons keep their prior process until a new session starts, so no running
 session was interrupted.
 
-Default verification after upgrade: m1pro-server has AliasMode installed and a
-fresh launch reported `aliasmode` 159.0.8154.34. m1max and shams-m1 have no
-AliasMode build, so a fresh launch fell back to `apostate` 155.0.8059.31. m1max
-needed a one-off Apostate browser install with a longer download timeout because
-the SDK's 30 second default expired on its link.
+Default verification after upgrade: a fresh launch on each host reported
+`aliasmode` 159.0.8154.34. The verified macOS arm64 build was copied to
+`~/.cloak-agent/backends/aliasmode` on m1max and shams-m1; Gatekeeper allowed
+it. The Apostate fallback still works when AliasMode is missing; m1max also
+needed a one-off Apostate browser install with a longer download timeout
+because the SDK's 30 second default expired on its link.
 
 The skill library change was committed and pushed to the private skills
 repository as `6127120`. m1max and shams-m1 fast-forwarded to that commit and ran
