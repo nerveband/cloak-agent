@@ -66,9 +66,10 @@ config path is `$CLOAK_AGENT_TAILGATE_CONFIG`, then
 `--backend aliasmode|apostate|cloakbrowser|auto` (or `CLOAK_AGENT_BACKEND`
 in the CLI environment) selects the Chromium engine. Environment values are
 read per command, so a running daemon does not need a restart. New sessions
-prefer AliasMode, then Apostate on Linux ARM64, then CloakBrowser. Named
-profiles keep their existing engine. `auto` follows the same order. `launch`
-responses and `doctor` report the effective backend, version, and executable.
+use AliasMode when it is installed, then Apostate where supported, then
+CloakBrowser. Named profiles keep their existing engine. `auto` follows the
+same order and falls back when AliasMode is missing. `launch` responses and
+`doctor` report the effective backend, version, and executable.
 
 ```bash
 cloak-agent launch https://example.com --backend aliasmode

@@ -3,7 +3,8 @@ import { chmod, mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  aliasmodeSupported, apostateSupported, assertBackendOptions, parseBackend, resolveAliasMode, selectBackend,
+  aliasmodeSupported, apostateSupported, assertBackendOptions, parseBackend, resolveAliasMode,
+  selectAvailableBackend, selectBackend,
   type Backend,
 } from '../src/backends.js';
 import { acquireProfileLock } from '../src/profile-lock.js';
@@ -32,6 +33,13 @@ describe('backend selection', () => {
     expect(selectBackend(undefined, 'linux', 'x64')).toBe('aliasmode');
     expect(selectBackend(undefined, 'linux', 'arm64')).toBe('apostate');
     expect(selectBackend(undefined, 'freebsd', 'x64')).toBe('cloakbrowser');
+  });
+
+  it('falls back when AliasMode is not installed', () => {
+    expect(selectAvailableBackend(undefined, 'darwin', 'arm64', () => false)).toBe('apostate');
+    expect(selectAvailableBackend(undefined, 'freebsd', 'x64', () => false)).toBe('cloakbrowser');
+    expect(selectAvailableBackend('apostate', 'darwin', 'arm64', () => false)).toBe('apostate');
+    expect(selectAvailableBackend('aliasmode', 'darwin', 'arm64', () => false)).toBe('aliasmode');
   });
 
   it('honors an explicit backend and auto uses the same preference', () => {

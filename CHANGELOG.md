@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Prefer AliasMode for new sessions where it publishes a build, then Apostate
-  on Linux ARM64, then CloakBrowser. Named profiles keep their existing engine,
-  and raw `--user-data-dir` paths stay on CloakBrowser unless an engine is named.
+- Prefer AliasMode for new sessions when it is installed, then Apostate where
+  supported, then CloakBrowser. Named profiles keep their existing engine, and
+  raw `--user-data-dir` paths stay on CloakBrowser unless an engine is named.
 
 ## 0.8.0 (2026-12-11)
 

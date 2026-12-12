@@ -9,10 +9,10 @@ status: active
 ## Result
 
 `launch` accepts `--backend aliasmode|apostate|cloakbrowser|auto` and the daemon
-honors `CLOAK_AGENT_BACKEND`. New sessions prefer AliasMode where it publishes a
-build, then Apostate on Linux ARM64, then CloakBrowser. Named profiles keep the
-engine that created them. The launch response, `runtime_status`, and `doctor`
-report the effective backend, version, and executable.
+honors `CLOAK_AGENT_BACKEND`. New sessions use AliasMode when it is installed,
+then Apostate where supported, then CloakBrowser. Named profiles keep the engine
+that created them. The launch response, `runtime_status`, and `doctor` report
+the effective backend, version, and executable.
 
 AliasMode runs as a standalone build through the existing Playwright path.
 Apostate runs through its official Node SDK (`@heretic-tech/apostate` 0.5.1),
@@ -24,16 +24,19 @@ check, and one-process session limit untouched.
 
 | Host | No flag | `--backend auto` |
 | - | - | - |
-| macOS arm64/x64 | aliasmode | aliasmode |
-| Windows x64 | aliasmode | aliasmode |
-| Linux x64 | aliasmode | aliasmode |
+| macOS arm64/x64, AliasMode installed | aliasmode | aliasmode |
+| macOS arm64/x64, no AliasMode | apostate | apostate |
+| Linux x64, AliasMode installed | aliasmode | aliasmode |
+| Linux x64, no AliasMode | apostate | apostate |
 | Linux arm64 | apostate | apostate |
+| Windows x64, AliasMode installed | aliasmode | aliasmode |
+| Windows x64, no AliasMode | apostate | apostate |
 | Windows arm64 | cloakbrowser | cloakbrowser |
 
-New named profiles use the preferred engine. Existing named profiles resolve to
-their stored engine before the preference runs, and raw `--user-data-dir` paths
-stay on CloakBrowser because they carry no engine record. The default is
-resolved before launch; no engine changes after a launch failure.
+New named profiles use the preferred available engine. Existing named profiles
+resolve to their stored engine before the preference runs, and raw
+`--user-data-dir` paths stay on CloakBrowser because they carry no engine record.
+The default is resolved before launch; no engine changes after a launch failure.
 
 ## Usage
 
@@ -106,11 +109,12 @@ Host: m1pro-server, macOS arm64 (darwin 27.2.0). Gate: `server-pressure gate
 | - | - |
 | `go test ./...` | pass |
 | `go build ./...` | pass |
-| `npx vitest run` (full daemon suite) | 23 files, 177 passed, 8 skipped |
-| New backend unit tests (`tests/backends.test.ts`) | 19 passed |
+| `npx vitest run` (full daemon suite) | 23 files, 178 passed, 8 skipped |
+| New backend unit tests (`tests/backends.test.ts`) | 20 passed |
 | Live AliasMode suite (`tests/backend-live.test.ts`) | 4 passed |
 | Live Apostate suite | 4 passed |
-| CLI launch, default backend | `aliasmode` 159.0.8154.34 |
+| CLI launch, default backend on this host | `aliasmode` 159.0.8154.34 |
+| Default fallback when AliasMode is absent | `apostate`, then `cloakbrowser` |
 | Legacy named profile without `--backend` | `cloakbrowser` |
 | Raw `--user-data-dir` without `--backend` | `cloakbrowser` |
 | CLI launch, AliasMode | 159.0.8154.34 |

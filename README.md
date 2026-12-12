@@ -33,9 +33,10 @@ and uses Playwright to control the selected engine.
 
 ## Browser engines
 
-New sessions prefer AliasMode where it has a build, then Apostate on Linux
-ARM64, then CloakBrowser. Existing named profiles keep the engine that created
-them. Choose an engine per command when a task needs a specific one.
+New sessions use AliasMode when it is installed. Without it they use Apostate
+where it is supported, then CloakBrowser. Existing named profiles keep the
+engine that created them. Choose an engine per command when a task needs a
+specific one.
 
 ```bash
 cloak-agent launch https://example.com --backend aliasmode
@@ -45,13 +46,13 @@ cloak-agent launch https://example.com --backend cloakbrowser
 
 | Engine | Builds | Best for |
 | - | - | - |
-| `aliasmode` (preferred) | macOS arm64/x64, Windows x64, Linux x64 | Default new sessions on supported hosts |
+| `aliasmode` (preferred) | macOS arm64/x64, Windows x64, Linux x64 | Default new sessions when installed |
 | `apostate` | macOS arm64/x64, Linux arm64/x64, Windows x64 | SDK-managed browser, Linux ARM64 |
 | `cloakbrowser` | Vendor Pro build for the host | Stealth features, licenses, existing profiles |
 | `auto` | Picks from the list above | One command across hosts |
 
-`auto` follows the same order. On Linux ARM64 it uses Apostate. On an
-unsupported host it uses CloakBrowser.
+`auto` follows the same order. It uses Apostate when AliasMode is missing and
+CloakBrowser when no alternate fit exists.
 
 The launch response and `cloak-agent doctor` show the active engine, version, and
 executable. Environment values are read on each command, so you do not need to

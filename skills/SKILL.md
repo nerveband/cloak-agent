@@ -61,10 +61,10 @@ cloak-agent launch https://example.com --backend auto
 
 | Value | Engine | Notes |
 |-------|--------|-------|
-| `aliasmode` | AliasMode Chromium | Preferred; auto-discovers under `~/.cloak-agent/backends/aliasmode` |
-| `apostate` | Apostate | Next choice; official Node SDK resolves and verifies its browser |
-| `cloakbrowser` | CloakBrowser Pro | Stealth flags, licenses, and existing profiles |
-| `auto` | AliasMode, Apostate, or CloakBrowser | Same order; safe fallback on unsupported hosts |
+| `aliasmode` | AliasMode Chromium | Preferred when installed; auto-discovers under `~/.cloak-agent/backends/aliasmode` |
+| `apostate` | Apostate | Used when AliasMode is missing; Node SDK resolves and verifies its browser |
+| `cloakbrowser` | CloakBrowser Pro | Stealth flags, licenses, existing profiles, and final fallback |
+| `auto` | AliasMode, Apostate, or CloakBrowser | Same order; safe fallback when a build is missing |
 
 The launch response and `cloak-agent doctor` report `backend`,
 `backendVersion`, and `executablePath`. Unsupported flags fail before launch

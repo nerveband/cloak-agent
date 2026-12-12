@@ -83,6 +83,29 @@ export function selectBackend(
   return preferredBackend(platform, arch);
 }
 
+/**
+ * Resolve an automatic choice against installed builds. An explicit engine
+ * still errors with install guidance instead of switching.
+ */
+export function selectAvailableBackend(
+  requested: BackendPreference | undefined,
+  platform: NodeJS.Platform = hostPlatform(),
+  arch: string = hostArch(),
+  hasAliasMode: () => boolean = () => {
+    try {
+      resolveAliasMode();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+): Backend {
+  if (requested && requested !== 'auto') return requested;
+  const preferred = preferredBackend(platform, arch);
+  if (preferred !== 'aliasmode' || hasAliasMode()) return preferred;
+  return apostateSupported(platform, arch) ? 'apostate' : 'cloakbrowser';
+}
+
 const FLAGS: Partial<Record<keyof BrowserLaunchOptions, string>> = {
   licenseKey: '--license-key/--license-file',
   browserVersion: '--browser-version',

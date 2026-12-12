@@ -16,7 +16,7 @@ import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchema
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import { listProfiles, listProfilesByBackend, ensureProfileDir, detectProfileBackend } from './stealth.js';
-import { selectBackend } from './backends.js';
+import { selectAvailableBackend } from './backends.js';
 import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
 import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
@@ -1936,7 +1936,7 @@ export async function executeCommand(
 
       case 'profile_create': {
         if (command.dryRun) return dryRun(id, `Create browser profile "${command.name}"`);
-        const backend = command.backend ?? detectProfileBackend(command.name) ?? selectBackend(undefined);
+        const backend = command.backend ?? detectProfileBackend(command.name) ?? selectAvailableBackend(undefined);
         const dir = ensureProfileDir(command.name, backend);
         return successResponse(id, { name: command.name, backend, path: dir });
       }
