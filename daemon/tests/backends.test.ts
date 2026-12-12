@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmod, mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -114,6 +114,16 @@ describe('AliasMode executable resolution', () => {
     const identity = resolveAliasMode(binary);
     expect(identity.engine).toBe('aliasmode');
     expect(identity.version).toBe('159.0.8154.34');
+  });
+
+  it.skipIf(!aliasmodeSupported())('finds an extracted build under the default backend directory', async () => {
+    const install = await tempDir();
+    const binary = join(install, 'backends', 'aliasmode', '159.0.8154.34', 'aliasmode-chromium-159.0.8154.34-macos-arm64', 'chromium');
+    await mkdir(join(binary, '..'), { recursive: true });
+    await writeFile(binary, '#!/bin/sh\necho "Chromium 159.0.8154.34"\n');
+    await chmod(binary, 0o755);
+    process.env.CLOAK_AGENT_INSTALL_DIR = install;
+    expect(resolveAliasMode().executable).toBe(await realpath(binary));
   });
 
   it.skipIf(!aliasmodeSupported())('reads a verified install receipt', async () => {

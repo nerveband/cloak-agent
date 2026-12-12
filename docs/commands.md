@@ -64,7 +64,8 @@ config path is `$CLOAK_AGENT_TAILGATE_CONFIG`, then
 ### Backend selection
 
 `--backend cloakbrowser|aliasmode|apostate|auto` (or `CLOAK_AGENT_BACKEND`
-before the daemon starts) selects the Chromium engine. CloakBrowser is the
+in the CLI environment) selects the Chromium engine. Environment values are
+read per command, so a running daemon does not need a restart. CloakBrowser is the
 default. `auto` resolves to AliasMode where it publishes a build and Apostate on
 Linux ARM64. `launch` responses and `doctor` report the effective backend,
 version, and executable.
@@ -75,8 +76,8 @@ CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
 cloak-agent profile create shop --backend=aliasmode
 ```
 
-AliasMode needs `CLOAK_AGENT_ALIASMODE_PATH` or
-`~/.cloak-agent/backends/aliasmode/current.json`. Apostate resolves its own
+AliasMode is discovered under `~/.cloak-agent/backends/aliasmode`; set
+`CLOAK_AGENT_ALIASMODE_PATH` or write `current.json` to override it. Apostate resolves its own
 browser through the SDK. Profiles are separated by backend, and one persistent
 profile accepts one writer. Options an engine cannot honor fail before launch
 with the flag name; CloakBrowser-only options require `--backend cloakbrowser`.

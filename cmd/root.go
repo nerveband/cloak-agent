@@ -180,6 +180,7 @@ func Execute(args []string) error {
 	if err := prepareTailgate(command, flags); err != nil {
 		return err
 	}
+	applyBackendEnvironment(command)
 	pendingTailgateRoute, _ := command["_tailgateRoute"].(string)
 	pendingTailgateProfile, _ := command["_tailgateProfile"].(string)
 	delete(command, "_tailgateRoute")

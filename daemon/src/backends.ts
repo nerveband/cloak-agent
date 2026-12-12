@@ -169,11 +169,28 @@ const ALIASMODE_BINARIES = ['AliasMode Chromium', 'AliasMode-Chromium', 'Chromiu
 
 function findAliasModeExecutable(root: string): string | undefined {
   const candidates: string[] = [];
+  const collect = (dir: string, depth: number) => {
+    if (depth > 5) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isFile() && ALIASMODE_BINARIES.includes(entry.name)) candidates.push(path);
+      if (entry.isDirectory()) {
+        for (const name of ALIASMODE_BINARIES) candidates.push(join(path, 'Contents', 'MacOS', name));
+        collect(path, depth + 1);
+      }
+    }
+  };
+  collect(root, 0);
   for (const base of [join(root, 'current'), root]) {
     for (const name of ALIASMODE_BINARIES) candidates.push(join(base, name));
-    for (const name of ALIASMODE_BINARIES) candidates.push(join(base, `${name}.app`, 'Contents', 'MacOS', name));
   }
-  for (const candidate of candidates) {
+  for (const candidate of candidates.sort().reverse()) {
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
       return fs.realpathSync(candidate);
