@@ -139,14 +139,30 @@ The darwin arm64 archive was extracted and installed with both
 directories. The installer installed 28 production packages, exposed the link,
 and the installed binary reported the snapshot version and the `backend` schema
 enum. From that install, CloakBrowser 158.0.8127.36.1 and Apostate
-155.0.8059.31 launched and closed; AliasMode 159.0.8154.34 launched after
-restarting the daemon with `CLOAK_AGENT_ALIASMODE_PATH` set, because daemon
-environment is fixed at spawn. The temporary install, link, and socket
-directories were removed afterward.
+155.0.8059.31 launched and closed; AliasMode 159.0.8154.34 launched with
+`CLOAK_AGENT_ALIASMODE_PATH` set, which the CLI now forwards per command. The
+temporary install, link, and socket directories were removed afterward.
 
-The repository skill (`skills/SKILL.md`) and `docs/commands.md` now document backend
+The repository skill (`skills/SKILL.md`) and `docs/commands.md` document backend
 selection, per-engine profiles, the unsupported-flag behavior, and the relevant
-environment variables. No release tag was created or published.
+environment variables. Release archives include `skills/`; the published v0.8.0
+darwin archive carries all five skill files.
+
+## Release and distribution
+
+Main fast-forwarded to `c97b0db` and tag `v0.8.0` was pushed. CI passed on macOS,
+Ubuntu, and Windows, and the release job published six assets: five platform
+archives plus `checksums.txt`. The release is public and not a prerelease.
+
+Installed release v0.8.0 on m1pro-server, ashraf-m1max, and shams-m1. Each
+reports `cloak-agent v0.8.0` and exposes `auto` in the launch backend schema.
+Existing daemons keep their prior process until a new session starts, so no
+running session was interrupted.
+
+The skill library change was committed and pushed to the private skills
+repository as `c0c3279`. m1max and shams-m1 pulled to that commit and ran
+`skillshare sync`; m1max had unrelated local edits in `paseo-handoff`, so its
+update used `git merge --ff-only` and left those edits in place.
 
 ## Observed limits and untested targets
 
