@@ -48,6 +48,44 @@ cloak-agent stealth status
 # All 30 detection tests passed
 ```
 
+## Browser backends
+
+CloakBrowser stays the default. Pick another engine per launch with
+`--backend`, or set `CLOAK_AGENT_BACKEND` before the daemon starts:
+
+```bash
+cloak-agent launch https://example.com --backend aliasmode
+CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
+cloak-agent launch https://example.com --backend auto
+```
+
+| Value | Engine | Notes |
+|-------|--------|-------|
+| `cloakbrowser` | CloakBrowser Pro | Default; keeps licenses, profiles, and stealth flags |
+| `aliasmode` | AliasMode Chromium | Standalone build; needs `CLOAK_AGENT_ALIASMODE_PATH` or a receipt |
+| `apostate` | Apostate | Official Node SDK; resolves and verifies its browser |
+| `auto` | AliasMode or Apostate | AliasMode where it builds; Apostate on Linux ARM64 |
+
+The launch response and `cloak-agent doctor` report `backend`,
+`backendVersion`, and `executablePath`. Unsupported flags fail before launch
+and name the offending option, for example `--humanize` on AliasMode or
+`--viewport` on Apostate. Use `--backend cloakbrowser` when a task needs
+CloakBrowser-only options.
+
+Named profiles are separated by engine:
+`~/.cloak-agent/profiles/<name>` for CloakBrowser and
+`~/.cloak-agent/profiles/<backend>/<name>` for the others. A persistent profile
+is locked to one process. Launches without a profile use a temporary profile
+that is deleted on close.
+
+```bash
+cloak-agent profile create shop --backend=aliasmode
+cloak-agent launch https://example.com --backend aliasmode --profile shop
+```
+
+AliasMode Chromium and Apostate are GPL-3.0 projects. Verify AliasMode release
+assets against `SHA256SUMS.txt` before pointing the daemon at them.
+
 ## Tailgate egress
 
 Tailgate is cloak-agent's native per-browser Tailscale egress. It creates a
@@ -87,7 +125,7 @@ Two processes, one job:
 
 ```
 Go CLI (sub-ms)  <--Unix socket-->  Node.js daemon (long-running)
-  parse args                          CloakBrowser via Playwright
+  parse args                          selected Chromium backend via Playwright
   send JSON                           ARIA snapshots + 70+ actions
   format output                       Zod validation
 ```
@@ -198,7 +236,8 @@ These don't exist in other browser CLIs:
 cloak-agent stealth status                # Run 30 bot detection tests
 cloak-agent fingerprint rotate            # New browser identity (random seed)
 cloak-agent fingerprint rotate --seed 42  # Deterministic fingerprint
-cloak-agent profile create shopping       # Persistent browser profile
+cloak-agent profile create shopping       # Persistent CloakBrowser profile
+cloak-agent profile create shop --backend=aliasmode  # Per-engine profile
 cloak-agent profile list                  # List profiles
 ```
 
@@ -397,7 +436,10 @@ cloak-agent --json '{"action":"navigate","url":"https://example.com","waitUntil"
 | `CLOAK_AGENT_USER_AGENT` | Custom user agent |
 | `CLOAK_AGENT_STATE` | Path to storage state JSON |
 | `CLOAK_AGENT_IGNORE_HTTPS_ERRORS` | Ignore HTTPS errors |
-| `CLOAK_AGENT_EXECUTABLE_PATH` | Custom Chromium binary |
+| `CLOAK_AGENT_BACKEND` | `cloakbrowser`, `aliasmode`, `apostate`, or `auto`; read when a daemon starts |
+| `CLOAK_AGENT_EXECUTABLE_PATH` | Custom CloakBrowser-compatible binary |
+| `CLOAK_AGENT_ALIASMODE_PATH` | AliasMode Chromium executable |
+| `CLOAK_AGENT_APOSTATE_PATH` | Apostate executable override |
 | `CLOAK_AGENT_TAILGATE` | `1` for the default tailgate route or a configured route name |
 | `CLOAK_AGENT_TAILGATE_CONFIG` | Private tailgate JSON config path |
 
