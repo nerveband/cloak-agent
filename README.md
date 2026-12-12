@@ -28,6 +28,64 @@ It reads the vendor cache for the selected channel or version. An explicit
 `--executable-path` or `CLOAK_AGENT_EXECUTABLE_PATH` must point to an installed
 CloakBrowser build. Launch fails if the vendor binary is missing or unsupported.
 
+## Browser backends
+
+Three Chromium engines are selectable. CloakBrowser stays the default, so
+existing invocations, profiles, licenses, and stealth behavior do not change.
+
+```bash
+cloak-agent launch https://example.com --backend aliasmode
+CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
+```
+
+| Backend | Published builds | Selection |
+| - | - | - |
+| `cloakbrowser` (default) | Vendor Pro build for the host | Always available to existing callers |
+| `aliasmode` | macOS arm64/x64, Windows x64, Linux x64 | `--backend aliasmode` |
+| `apostate` | macOS arm64/x64, Linux x64/arm64, Windows x64 | `--backend apostate` |
+
+`--backend auto` picks AliasMode where it publishes a build and Apostate on
+Linux ARM64, where AliasMode does not. The launch response and
+`cloak-agent doctor` report the effective backend, version, and executable.
+
+### AliasMode Chromium
+
+AliasMode is a standalone Chromium build, driven through the daemon's existing
+Playwright launcher. Install it from the
+[releases page](https://github.com/aliasmode/aliasmode-chromium/releases), check
+the asset against `SHA256SUMS.txt`, then point the daemon at the binary:
+
+```bash
+export CLOAK_AGENT_ALIASMODE_PATH=/path/to/Chromium.app/Contents/MacOS/Chromium
+```
+
+Alternatively, write `~/.cloak-agent/backends/aliasmode/current.json` with
+`{"executable": "..."}`. The build must match the host architecture.
+
+### Apostate
+
+Apostate's Node SDK is a daemon dependency and resolves, downloads, and verifies
+its own browser. `npx apostate install` pre-installs it; `CLOAK_AGENT_APOSTATE_PATH`
+overrides the executable. The SDK drives this repository's `playwright-core`, so
+the daemon keeps one driver stack.
+
+### Compatibility and profiles
+
+Options an engine cannot honor fail before launch, naming the flag and pointing
+back to `--backend cloakbrowser`. AliasMode maps seed, platform, locale,
+timezone, window size, extensions, proxy, and launch args. Apostate maps seed,
+platform, locale, timezone, GeoIP, proxy, user agent, and args; it rejects
+extensions, viewport, color scheme, TLS overrides, context options, proxy
+bypass, and CloakBrowser-only licensing, humanization, and WebMCP options.
+
+Named profiles live under `~/.cloak-agent/profiles/<name>` for CloakBrowser and
+`~/.cloak-agent/profiles/<backend>/<name>` for the others. A lock file stops two
+processes from writing one profile; distinct profiles run together. Launches
+without a profile use a temporary directory that is removed on close.
+
+AliasMode and Apostate are GPL-3.0 projects; review their licenses before
+redistributing their binaries.
+
 ## Install
 
 ### Prerequisites

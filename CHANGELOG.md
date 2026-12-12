@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add selectable AliasMode Chromium and Apostate backends beside CloakBrowser.
+  Choose with `--backend` or `CLOAK_AGENT_BACKEND`; CloakBrowser remains the
+  default. Unsupported backend options fail before launch, profiles are stored
+  per backend with an exclusive writer lock, and diagnostics report the
+  effective backend, version, and executable.
+
 ## 0.7.0 (2026-12-11)
 
 - Require the installed CloakBrowser Pro Chromium and reject stock Chrome.

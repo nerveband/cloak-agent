@@ -15,7 +15,7 @@ import type { Command, Response } from './protocol.js';
 import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchemas } from './protocol.js';
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
-import { listProfiles, ensureProfileDir } from './stealth.js';
+import { listProfiles, listProfilesByBackend, ensureProfileDir } from './stealth.js';
 import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
 import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
@@ -197,8 +197,11 @@ export async function executeCommand(
         const page = browser.getPage();
         if (command.url) await page.goto(command.url, { waitUntil: command.waitUntil ?? 'domcontentloaded' });
 
+        const identity = browser.getBrowserIdentity();
         return successResponse(id, {
           launched: true,
+          backend: identity?.engine,
+          ...(identity?.version ? { backendVersion: identity.version } : {}),
           url: page.url(),
           ...(command.url ? { title: await page.title() } : {}),
         });
@@ -1932,14 +1935,15 @@ export async function executeCommand(
 
       case 'profile_create': {
         if (command.dryRun) return dryRun(id, `Create browser profile "${command.name}"`);
-        const dir = ensureProfileDir(command.name);
-        return successResponse(id, { name: command.name, path: dir });
+        const backend = command.backend ?? 'cloakbrowser';
+        const dir = ensureProfileDir(command.name, backend);
+        return successResponse(id, { name: command.name, backend, path: dir });
       }
 
       case 'profile_list': {
         if (command.dryRun) return dryRun(id, 'List browser profiles');
         const profiles = listProfiles();
-        return successResponse(id, { profiles, count: profiles.length });
+        return successResponse(id, { profiles, count: profiles.length, byBackend: listProfilesByBackend() });
       }
 
       default: {

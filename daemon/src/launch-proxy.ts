@@ -4,6 +4,11 @@ import { allowsHost } from './domain-policy.js';
 
 export type LaunchProxy = NonNullable<BrowserLaunchOptions['proxy']>;
 
+export interface PreparedProxy {
+  proxy: { server: string; bypass?: string };
+  close(): Promise<void>;
+}
+
 export function proxyFromEnvironment(proxy?: LaunchProxy): LaunchProxy | undefined {
   const selected = proxy ?? process.env.CLOAK_AGENT_PROXY;
   if (!selected) return undefined;
@@ -16,7 +21,7 @@ export function proxyFromEnvironment(proxy?: LaunchProxy): LaunchProxy | undefin
   };
 }
 
-export async function prepareProxy(proxy?: LaunchProxy, domains?: string[]) {
+export async function prepareProxy(proxy?: LaunchProxy, domains?: string[]): Promise<PreparedProxy | undefined> {
   if (!proxy && !domains) return undefined;
   const settings = typeof proxy === 'string' ? { server: proxy } : proxy;
   let url: URL | undefined;

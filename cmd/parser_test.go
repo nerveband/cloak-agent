@@ -222,6 +222,40 @@ func TestParseArgs_LaunchWithOptions(t *testing.T) {
 	}
 }
 
+func TestParseArgs_LaunchBackend(t *testing.T) {
+	m, err := ParseArgs([]string{"launch", "https://example.com", "--backend", "apostate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, m, "backend", "apostate")
+	for _, backend := range []string{"cloakbrowser", "aliasmode", "auto"} {
+		m, err = ParseArgs([]string{"launch", "--backend", backend})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertEq(t, m, "backend", backend)
+	}
+	if _, err := ParseArgs([]string{"launch", "--backend", "chrome"}); err == nil {
+		t.Fatal("launch accepted an unknown backend")
+	}
+	if _, err := ParseArgs([]string{"launch", "--backend"}); err == nil {
+		t.Fatal("launch accepted --backend without a value")
+	}
+}
+
+func TestParseArgs_ProfileCreateBackend(t *testing.T) {
+	m, err := ParseArgs([]string{"profile", "create", "shop", "--backend=aliasmode"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, m, "action", "profile_create")
+	assertEq(t, m, "name", "shop")
+	assertEq(t, m, "backend", "aliasmode")
+	if _, err := ParseArgs([]string{"profile", "create", "shop", "--backend=chrome"}); err == nil {
+		t.Fatal("profile create accepted an unknown backend")
+	}
+}
+
 func TestParseArgs_LaunchWithAdvancedOptions(t *testing.T) {
 	m, err := ParseArgs([]string{
 		"launch",

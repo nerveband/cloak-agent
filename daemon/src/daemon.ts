@@ -186,6 +186,9 @@ function buildAutoLaunchOptions(): Record<string, unknown> {
   if (process.env.CLOAK_AGENT_HEADED) {
     opts.headless = false;
   }
+  if (process.env.CLOAK_AGENT_BACKEND) {
+    opts.backend = process.env.CLOAK_AGENT_BACKEND;
+  }
   if (process.env.CLOAK_AGENT_EXECUTABLE_PATH) {
     opts.executablePath = process.env.CLOAK_AGENT_EXECUTABLE_PATH;
   }

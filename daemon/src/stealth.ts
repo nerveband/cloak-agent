@@ -2,6 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { getDefaultStealthArgs } from 'cloakbrowser';
+import type { Backend } from './backends.js';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -95,10 +96,32 @@ export function buildStealthArgs(options: StealthOptions): string[] {
 }
 
 /**
- * Return the absolute path for a named browser profile.
+ * Return the absolute path for a named browser profile. CloakBrowser keeps its
+ * historical directory; other engines get their own subtree so no two engines
+ * ever write the same profile data.
  */
-export function getProfileDir(name: string): string {
-  return path.join(PROFILES_DIR, name);
+export function getProfileDir(name: string, backend: Backend = 'cloakbrowser'): string {
+  return backend === 'cloakbrowser' ? path.join(PROFILES_DIR, name) : path.join(PROFILES_DIR, backend, name);
+}
+
+const BACKEND_DIRS: Record<string, true> = { aliasmode: true, apostate: true };
+
+function directoriesIn(directory: string): string[] {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+/** Named profiles grouped by backend, for diagnostics. */
+export function listProfilesByBackend(): Record<Backend, string[]> {
+  const cloakbrowser = directoriesIn(PROFILES_DIR).filter(name => !BACKEND_DIRS[name]);
+  return {
+    cloakbrowser,
+    aliasmode: directoriesIn(path.join(PROFILES_DIR, 'aliasmode')),
+    apostate: directoriesIn(path.join(PROFILES_DIR, 'apostate')),
+  };
 }
 
 /**
@@ -106,19 +129,14 @@ export function getProfileDir(name: string): string {
  * profiles directory does not yet exist.
  */
 export function listProfiles(): string[] {
-  try {
-    const entries = fs.readdirSync(PROFILES_DIR, { withFileTypes: true });
-    return entries.filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    return [];
-  }
+  return listProfilesByBackend().cloakbrowser;
 }
 
 /**
  * Ensure a profile directory exists and return its absolute path.
  */
-export function ensureProfileDir(name: string): string {
-  const dir = getProfileDir(name);
-  fs.mkdirSync(dir, { recursive: true });
+export function ensureProfileDir(name: string, backend: Backend = 'cloakbrowser'): string {
+  const dir = getProfileDir(name, backend);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

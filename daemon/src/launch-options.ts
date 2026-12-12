@@ -2,6 +2,7 @@ import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import type { BrowserLaunchOptions } from './browser.js';
 import type { Command } from './protocol.js';
+import { parseBackend } from './backends.js';
 
 type LaunchCommand = Extract<Command, { action: 'launch' }>;
 
@@ -22,6 +23,9 @@ export async function readLicenseFile(path: string): Promise<string> {
 
 export async function buildLaunchOptions(command: LaunchCommand): Promise<BrowserLaunchOptions> {
   const options: BrowserLaunchOptions = {};
+
+  const backend = command.backend ?? parseBackend(process.env.CLOAK_AGENT_BACKEND);
+  if (backend) options.backend = backend;
 
   if (command.enable) options.enable = command.enable;
   if (command.headless !== undefined) options.headless = command.headless;
