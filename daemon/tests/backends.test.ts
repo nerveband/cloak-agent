@@ -106,7 +106,7 @@ describe('AliasMode executable resolution', () => {
     expect(() => resolveAliasMode()).toThrow(/releases.*SHA256SUMS/);
   });
 
-  it.skipIf(!aliasmodeSupported())('accepts an explicit build and reports its version', async () => {
+  it.skipIf(!aliasmodeSupported() || process.platform === 'win32')('accepts an explicit build and reports its version', async () => {
     const dir = await tempDir();
     const binary = join(dir, 'aliasmode-chromium');
     await writeFile(binary, '#!/bin/sh\necho "Chromium 159.0.8154.34"\n');
@@ -125,7 +125,7 @@ describe('AliasMode executable resolution', () => {
     await chmod(binary, 0o755);
     await writeFile(join(backendDir, 'current.json'), JSON.stringify({ executable: binary }));
     process.env.CLOAK_AGENT_INSTALL_DIR = install;
-    expect(resolveAliasMode().executable.endsWith('/backends/aliasmode/chromium')).toBe(true);
+    expect(resolveAliasMode().executable.endsWith(join('backends', 'aliasmode', 'chromium'))).toBe(true);
   });
 });
 
