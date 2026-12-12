@@ -152,7 +152,7 @@ temporary install, link, and socket directories were removed afterward.
 
 The repository skill (`skills/SKILL.md`) and `docs/commands.md` document backend
 selection, per-engine profiles, the unsupported-flag behavior, and the relevant
-environment variables. Release archives include `skills/`; the published v0.8.0
+environment variables. Release archives include `skills/`; the published v0.9.0
 darwin archive carries all five skill files.
 
 ## Release and distribution
@@ -161,13 +161,20 @@ Main fast-forwarded to `c97b0db` and tag `v0.8.0` was pushed. CI passed on macOS
 Ubuntu, and Windows, and the release job published six assets: five platform
 archives plus `checksums.txt`. The release is public and not a prerelease.
 
-Installed release v0.8.0 on m1pro-server, ashraf-m1max, and shams-m1. Each
-reports `cloak-agent v0.8.0` and exposes `auto` in the launch backend schema.
-Existing daemons keep their prior process until a new session starts, so no
-running session was interrupted.
+Tag `v0.9.0` followed at `66e48e9`; CI passed and the release published six
+assets. Installed v0.9.0 on m1pro-server, ashraf-m1max, and shams-m1. All three
+report `cloak-agent v0.9.0` and expose `auto` in the launch schema. Existing
+daemons keep their prior process until a new session starts, so no running
+session was interrupted.
+
+Default verification after upgrade: m1pro-server has AliasMode installed and a
+fresh launch reported `aliasmode` 159.0.8154.34. m1max and shams-m1 have no
+AliasMode build, so a fresh launch fell back to `apostate` 155.0.8059.31. m1max
+needed a one-off Apostate browser install with a longer download timeout because
+the SDK's 30 second default expired on its link.
 
 The skill library change was committed and pushed to the private skills
-repository as `c0c3279`. m1max and shams-m1 pulled to that commit and ran
+repository as `6127120`. m1max and shams-m1 fast-forwarded to that commit and ran
 `skillshare sync`; m1max had unrelated local edits in `paseo-handoff`, so its
 update used `git merge --ff-only` and left those edits in place.
 
