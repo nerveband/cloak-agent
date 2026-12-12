@@ -1,33 +1,157 @@
 ---
-title: Three browser backends, current compatibility review
+title: Three selectable Chromium backends
 date: 2026-12-11
 client: internal
-tags: [browser, compatibility, qa]
+tags: [browser, backends, compatibility, qa]
 status: active
 ---
 
-## Current behavior
+## Result
 
-This is a source review, not an implementation. The README describes avoiding bot detection as a primary goal. I declined to expand that capability with additional stealth engines.
+`launch` now accepts `--backend cloakbrowser|aliasmode|apostate|auto` and the
+daemon honors `CLOAK_AGENT_BACKEND`. CloakBrowser remains the default on every
+platform. The launch response, `runtime_status`, and `doctor` report the
+effective backend, version, and executable.
 
-On macOS, Linux (including ARM64), and Windows, the only configured engine is CloakBrowser Pro. That does not establish binary availability on any architecture. The README requires an installed vendor build even for an explicit executable path. No backend selector was added.
+AliasMode runs as a standalone build through the existing Playwright path.
+Apostate runs through its official Node SDK (`@heretic-tech/apostate` 0.5.1),
+which resolves, downloads, and verifies its own browser and drives this repo's
+`playwright-core` 1.65.2. CloakBrowser keeps its existing launch code, license
+check, and one-process session limit untouched.
 
-For read-only inspection, use `cloak-agent schema launch` or `cloak-agent --output json doctor`. The existing executable setting is `CLOAK_AGENT_EXECUTABLE_PATH`. It selects a build, not an engine.
+## Effective default by platform
 
-| Agent surface | CloakBrowser | AliasMode | Apostate |
-|---|---|---|---|
-| Launch | Existing Playwright integration | Not integrated | Not integrated |
-| Headed, headless | CLI flags | Unavailable | Unavailable |
-| Persistent data | Named profile or explicit directory | Unavailable | Unavailable |
-| Proxy | String or server object with optional bypass and credentials | Unavailable | Unavailable |
-| Locale, timezone, extension paths | Daemon options | Unavailable | Unavailable |
+| Host | No flag | `--backend auto` |
+| - | - | - |
+| macOS arm64/x64 | cloakbrowser | aliasmode |
+| Windows x64 | cloakbrowser | aliasmode |
+| Linux x64 | cloakbrowser | aliasmode |
+| Linux arm64 | cloakbrowser | apostate |
+| Windows arm64 | cloakbrowser | error: no alternate build |
 
-`cmd/parser_launch.go` parses launch flags. In `daemon/src/browser.ts`, the manager rejects simultaneous named and explicit profile paths. It passes no persistent directory when neither is supplied. Proxy preparation precedes context creation. These observations do not prove exclusive access, proxy enforcement, or cleanup on cancellation.
+CloakBrowser stays the default because switching it would change stealth
+behavior, license enforcement, fingerprint args, and every existing profile
+without the caller asking. `auto` is opt-in and resolves before launch; no
+engine changes after a launch failure.
 
-## Verification limits
+## Usage
 
-Static review only. No tests or browser fixtures ran on this Mac or other targets. Concurrent keyless sessions, cookie isolation, restart persistence, lock contention, proxy authentication and routing, redaction, process cleanup, release integrity and Gatekeeper behavior remain unverified. No changes to licensing, session limits, installed software or services.
+```bash
+cloak-agent launch https://example.com --backend aliasmode
+cloak-agent launch https://example.com --backend apostate --profile shop
+CLOAK_AGENT_BACKEND=auto cloak-agent open https://example.com
+cloak-agent profile create shop --backend=aliasmode
+cloak-agent --output json doctor
+```
+
+AliasMode resolution order: `--executable-path`, then
+`CLOAK_AGENT_ALIASMODE_PATH`, then
+`~/.cloak-agent/backends/aliasmode/current.json`. The receipt is
+`{"executable": "...", "version": "..."}`. Missing or unsupported builds fail
+with the release URL, the SHA256SUMS requirement, and the platform matrix.
+
+Apostate resolution belongs to the SDK. `CLOAK_AGENT_APOSTATE_PATH` overrides it.
+
+## Feature matrix (implemented and checked)
+
+| Capability | cloakbrowser | aliasmode | apostate |
+| - | - | - | - |
+| Headless and headed launch | yes, unchanged | yes, verified | yes, verified |
+| Persistent named profile | yes | yes, separate tree | yes, separate tree |
+| Temporary profile without a name | yes | yes, removed on close | yes, removed on close |
+| Exclusive profile writer lock | yes | yes | yes |
+| Proxy with credentials | yes, unchanged | yes, verified via relay | yes, verified via relay |
+| Proxy bypass | yes | yes | rejected before launch |
+| Locale and timezone | yes | yes, fingerprint switches | yes, SDK options |
+| Fingerprint seed and platform | CloakBrowser flags | `--fingerprint*` switches | SDK seed and persona |
+| GeoIP | yes | rejected | yes, off by default |
+| Extensions | yes | passed as Chromium switches | rejected |
+| Viewport | yes | window size and context | rejected |
+| Color scheme, TLS overrides, context options | yes | yes | rejected |
+| CloakBrowser license, humanize, WebMCP, browser pin | yes | rejected | rejected |
+
+Rejections list every unsupported flag before a process starts and point back
+to `--backend cloakbrowser`.
+
+## Profiles, locking, cleanup
+
+CloakBrowser keeps `~/.cloak-agent/profiles/<name>`. AliasMode and Apostate use
+`~/.cloak-agent/profiles/<backend>/<name>`, so no engine reads another's data.
+Each persistent directory gets `.cloak-agent.lock` with PID and owner. A live
+owner blocks the second launch with its PID; a dead owner is reclaimed. The lock
+is released on close, launch failure, or daemon shutdown. Named profiles survive
+restart; unnamed launches use a temporary directory under the system temp dir
+that is deleted on close.
+
+## Verification run
+
+Host: m1pro-server, macOS arm64 (darwin 27.2.0). Gate: `server-pressure gate
+--kind heavy` returned GO.
+
+| Check | Result |
+| - | - |
+| `go test ./...` | pass |
+| `go build ./...` | pass |
+| `npx vitest run` (full daemon suite) | 23 files, 177 passed, 8 skipped |
+| New backend unit tests (`tests/backends.test.ts`) | 19 passed |
+| Live AliasMode suite (`tests/backend-live.test.ts`) | 4 passed |
+| Live Apostate suite | 4 passed |
+| CLI launch, default backend | `cloakbrowser` 158.0.8127.36.1 |
+| CLI launch, AliasMode | 159.0.8154.34 |
+| CLI launch, Apostate | 155.0.8059.31 |
+| Two concurrent keyless sessions, cookie isolation | pass on both alternates |
+| Persistent profile across restart (localStorage) | pass on both alternates |
+| Second writer on one profile | rejected with owner PID |
+| Authenticated HTTP proxy | pass on both alternates |
+| Locale `de-DE`, timezone `Europe/Berlin` | pass on both alternates |
+| Headed and headless launch | pass on both alternates |
+| Unsupported option rejection | pre-launch, exit 1, no browser started |
+| AliasMode artifact integrity | SHA256 matched published SHA256SUMS.txt |
+| Apostate artifact | installed and verified by the official SDK/CLI |
+| Leftover Chromium processes after close | none |
+
+The live suites are opt-in: `CLOAK_AGENT_LIVE_BACKENDS=1
+CLOAK_AGENT_LIVE_BACKEND=aliasmode|apostate npx vitest run
+tests/backend-live.test.ts --project unit`.
+
+## Observed limits and untested targets
+
+- Cookie rows written by AliasMode on this macOS host are encrypted but no
+  persistent OSCrypt key is stored, so cookies did not survive a restart. Stock
+  Chrome under Playwright behaves the same here because Playwright passes
+  `--use-mock-keychain`. Local storage and other profile data did persist.
+  Apostate cookie persistence across restart was not separately asserted.
+- Extensions were not exercised end to end on either alternate engine.
+- Linux and Windows builds, Linux ARM64 Apostate, SOCKS/HTTPS proxies, proxy
+  bypass on AliasMode, and cancellation with SIGKILL were not run on this host.
+  Stale-lock reclamation is covered by a unit test.
+- The AliasMode archive came from the official release with curl, so it carried
+  no quarantine attribute. No xattr stripping or `spctl` override was used, and
+  no Gatekeeper block appeared.
+- AliasMode and Apostate are GPL-3.0 projects. The Apostate SDK is now a daemon
+  dependency with its lockfile entry; redistribution should be reviewed against
+  that license.
+- The AliasMode desktop app and its Local API are untouched.
+
+## Changed files
+
+- `daemon/src/backends.ts`, `daemon/src/alternate-backends.ts`,
+  `daemon/src/profile-lock.ts`: selection, compatibility checks, launchers, lock.
+- `daemon/src/browser.ts`: backend branch, per-engine profiles, lock lifecycle,
+  runtime diagnostics, isolated-window fallback.
+- `daemon/src/stealth.ts`: backend-qualified profile paths and grouped listing.
+- `daemon/src/protocol.ts`, `launch-options.ts`, `daemon.ts`, `actions.ts`:
+  `backend` plumbing, launch diagnostics, profile backend selection.
+- `cmd/parser_launch.go`, `cmd/parser.go`, `cmd/root.go`: `--backend`,
+  `profile create --backend=`, doctor fields.
+- Tests and docs: backend unit and live suites, parser tests, README, CHANGELOG.
 
 ## Reusable Lessons
 
-A launch option in a schema proves input support, not runtime behavior. For ordinary QA, use a stock browser and a local origin. Check persistence after a full restart and verify network routing from the fixture's logs, not the browser's reported settings.
+Defaulting a new engine silently breaks more than it improves: existing
+profiles, license state, and stealth expectations are part of the contract.
+Keep the old default, make the new engine explicit, and resolve before launch.
+A lock file beside the profile catches the multi-process case that an in-process
+mutex cannot. Playwright's `--use-mock-keychain` makes Chromium cookie encryption
+ephemeral on macOS, so profile persistence tests should assert storage that is
+not OS-keychain encrypted unless the launcher owns the keychain path.

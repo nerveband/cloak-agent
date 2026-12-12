@@ -23,6 +23,17 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 			if err := addEnabledFeatures(m, rest[i]); err != nil {
 				return nil, err
 			}
+		case "--backend":
+			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
+				return nil, fmt.Errorf("--backend requires cloakbrowser, aliasmode, apostate, or auto")
+			}
+			i++
+			switch rest[i] {
+			case "cloakbrowser", "aliasmode", "apostate", "auto":
+				m["backend"] = rest[i]
+			default:
+				return nil, fmt.Errorf("unknown backend %q: use cloakbrowser, aliasmode, apostate, or auto", rest[i])
+			}
 		case "--headed":
 			m["headless"] = false
 		case "--headless":

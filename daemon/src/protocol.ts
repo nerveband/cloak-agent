@@ -68,9 +68,12 @@ const proxySchema = z.union([
 // ---------------------------------------------------------------------------
 
 // --- Core navigation ---
+const backendEnum = z.enum(['cloakbrowser', 'aliasmode', 'apostate', 'auto']);
+
 const launch = z.object({
   ...base,
   action: z.literal('launch'),
+  backend: backendEnum.optional(),
   headless: z.boolean().optional(),
   enable: enabledFeatures,
   url: z.string().optional(),
@@ -392,7 +395,7 @@ const stealth_status = z.object({ ...base, action: z.literal('stealth_status') }
 const stealth_binary = z.object({ ...base, action: z.literal('stealth_binary'), executablePath: z.string().optional() });
 const stealth_license = z.object({ ...base, action: z.literal('stealth_license'), licenseFile: z.string().optional() });
 const fingerprint_rotate = z.object({ ...base, action: z.literal('fingerprint_rotate'), seed: z.number().optional() });
-const profile_create = z.object({ ...base, action: z.literal('profile_create'), name: z.string() });
+const profile_create = z.object({ ...base, action: z.literal('profile_create'), name: z.string(), backend: z.enum(['cloakbrowser', 'aliasmode', 'apostate']).optional() });
 const profile_list = z.object({ ...base, action: z.literal('profile_list') });
 
 // ---------------------------------------------------------------------------

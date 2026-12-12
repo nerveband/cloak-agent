@@ -734,6 +734,8 @@ func handleDoctor(flags GlobalFlags) error {
 		"npx":                 npxPath,
 		"cloakBrowserCache":   filepath.Join(os.Getenv("HOME"), ".cloakbrowser"),
 		"cloakBrowserWrapper": cloakBrowserVersion,
+		"backendPreference":   strings.TrimSpace(os.Getenv("CLOAK_AGENT_BACKEND")),
+		"backends":            backendDoctorData(),
 		"ffmpeg":              ffmpegPath,
 		"checks": map[string]bool{
 			"node":              nodeErr == nil,
@@ -755,6 +757,37 @@ func handleDoctor(flags GlobalFlags) error {
 	}
 	printSpecialResponse(flags, data)
 	return nil
+}
+
+func backendDoctorData() map[string]interface{} {
+	home := os.Getenv("HOME")
+	aliasMode := os.Getenv("CLOAK_AGENT_ALIASMODE_PATH")
+	if aliasMode == "" {
+		receipt := filepath.Join(home, ".cloak-agent", "backends", "aliasmode", "current.json")
+		if raw, err := os.ReadFile(receipt); err == nil {
+			var data struct {
+				Executable string `json:"executable"`
+				Version    string `json:"version"`
+			}
+			if json.Unmarshal(raw, &data) == nil {
+				aliasMode = data.Executable
+			}
+		}
+	}
+	apostate := os.Getenv("CLOAK_AGENT_APOSTATE_PATH")
+	return map[string]interface{}{
+		"aliasmode": map[string]interface{}{"path": aliasMode, "installed": fileExists(aliasMode)},
+		"apostate":  map[string]interface{}{"path": apostate, "installed": fileExists(apostate) || apostateSDKInstalled()},
+	}
+}
+
+func apostateSDKInstalled() bool {
+	dir := findInstalledDaemonDir()
+	if dir == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "node_modules", "@heretic-tech", "apostate", "package.json"))
+	return err == nil && !info.IsDir()
 }
 
 func queryRuntimeStatus(session string) (interface{}, error) {
@@ -807,7 +840,7 @@ Examples:
 
 Navigation:
   open [url]                     Launch blank or navigate to URL (goto/navigate aliases)
-  launch [url] [flags...]        Launch browser/session with CloakBrowser options
+  launch [url] [flags...]        Launch browser/session (--backend cloakbrowser|aliasmode|apostate|auto)
   back, forward, reload          History navigation
   pushstate <url>                SPA navigation without a document reload
   close                          Close browser and daemon
@@ -889,7 +922,7 @@ Tailgate routing:
 Stealth (cloak-agent exclusive):
   stealth status                 Run bot detection tests
   fingerprint rotate [--seed N]  New browser fingerprint
-  profile create <name>          Create persistent profile
+  profile create <name>          Create persistent profile (--backend=<name>)
   profile list                   List profiles
 
 Schema (for AI agents):
@@ -933,6 +966,7 @@ Exit codes:
   0 success, 64 validation/input, 69 daemon/browser/network, 70 timeout, 1 internal/command failure
 
 Launch flags:
+  --backend <name>               cloakbrowser (default), aliasmode, apostate, or auto
   --profile <name|path>          Named profile or dedicated profile directory
   --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
   --proxy-bypass <hosts>         Comma-separated proxy exclusions
