@@ -1,12 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-11)
 
 - Add selectable AliasMode Chromium and Apostate backends beside CloakBrowser.
   Choose with `--backend` or `CLOAK_AGENT_BACKEND`; CloakBrowser remains the
   default. Unsupported backend options fail before launch, profiles are stored
   per backend with an exclusive writer lock, and diagnostics report the
   effective backend, version, and executable.
+- Read backend environment settings per command so a running daemon honors
+  them, auto-discover extracted AliasMode builds, and ship the agent skill in
+  release archives.
 
 ## 0.7.0 (2026-12-11)
 
