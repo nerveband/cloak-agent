@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-11)
 
 - Prefer AliasMode for new sessions when it is installed, then Apostate where
   supported, then CloakBrowser. Named profiles keep their existing engine, and
