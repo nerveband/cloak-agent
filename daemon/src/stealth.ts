@@ -2,7 +2,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { getDefaultStealthArgs } from 'cloakbrowser';
-import type { Backend } from './backends.js';
+import { BACKENDS, type Backend } from './backends.js';
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -102,6 +102,15 @@ export function buildStealthArgs(options: StealthOptions): string[] {
  */
 export function getProfileDir(name: string, backend: Backend = 'cloakbrowser'): string {
   return backend === 'cloakbrowser' ? path.join(PROFILES_DIR, name) : path.join(PROFILES_DIR, backend, name);
+}
+
+/** Find the one backend that already owns a named profile. */
+export function detectProfileBackend(name: string): Backend | undefined {
+  const found = BACKENDS.filter(backend => fs.existsSync(getProfileDir(name, backend)));
+  if (found.length > 1) {
+    throw new Error(`Profile "${name}" exists for ${found.join(', ')}. Pass --backend to choose one.`);
+  }
+  return found[0];
 }
 
 const BACKEND_DIRS: Record<string, true> = { aliasmode: true, apostate: true };

@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { acquireProfileLock, type ProfileLock } from './profile-lock.js';
 import {
-  apostateExecutable, assertBackendOptions, resolveAliasMode, selectBackend,
+  apostateExecutable, assertBackendOptions, parseBackend, resolveAliasMode, selectBackend,
   type Backend, type BackendIdentity, type BackendPreference,
 } from './backends.js';
 import { launchAliasMode, launchApostate } from './alternate-backends.js';
-import { buildStealthArgs, ensureProfileDir, getDefaultFingerprintPlatform } from './stealth.js';
+import { buildStealthArgs, detectProfileBackend, ensureProfileDir, getDefaultFingerprintPlatform } from './stealth.js';
 import { fingerprintSeedArg, resolveCloakBrowser } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
@@ -227,7 +227,10 @@ export class BrowserManager {
       await this.close({ preserveLaunchOptions: true });
     }
 
-    const backend = selectBackend(options.backend);
+    const requestedBackend = options.backend
+      ?? parseBackend(process.env.CLOAK_AGENT_BACKEND)
+      ?? (options.userDataDir ? 'cloakbrowser' : options.profile ? detectProfileBackend(options.profile) : undefined);
+    const backend = selectBackend(requestedBackend);
     assertBackendOptions(backend, options);
     if (backend === 'apostate' && typeof proxy === 'object' && proxy?.bypass) {
       throw new Error('The apostate backend does not support proxy bypass; route only the browser through the proxy.');

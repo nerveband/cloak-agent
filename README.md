@@ -2,7 +2,7 @@
 
 Browser automation for agents and people. A small Go CLI talks to a Node daemon
 and drives a real Chromium browser. Pick the engine that fits the task:
-CloakBrowser, AliasMode, or Apostate.
+AliasMode, Apostate, or CloakBrowser.
 
 Agents get short commands and small page snapshots. People get normal browser
 control from the terminal.
@@ -33,23 +33,25 @@ and uses Playwright to control the selected engine.
 
 ## Browser engines
 
-CloakBrowser is the default. Existing commands, profiles, and licenses keep
-working without changes. Choose another engine per command.
+New sessions prefer AliasMode where it has a build, then Apostate on Linux
+ARM64, then CloakBrowser. Existing named profiles keep the engine that created
+them. Choose an engine per command when a task needs a specific one.
 
 ```bash
 cloak-agent launch https://example.com --backend aliasmode
 CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
-cloak-agent launch https://example.com --backend auto
+cloak-agent launch https://example.com --backend cloakbrowser
 ```
 
 | Engine | Builds | Best for |
 | - | - | - |
-| `cloakbrowser` (default) | Vendor Pro build for the host | Stealth and existing setups |
-| `aliasmode` | macOS arm64/x64, Windows x64, Linux x64 | A standalone Chromium build |
+| `aliasmode` (preferred) | macOS arm64/x64, Windows x64, Linux x64 | Default new sessions on supported hosts |
 | `apostate` | macOS arm64/x64, Linux arm64/x64, Windows x64 | SDK-managed browser, Linux ARM64 |
+| `cloakbrowser` | Vendor Pro build for the host | Stealth features, licenses, existing profiles |
 | `auto` | Picks from the list above | One command across hosts |
 
-`auto` uses AliasMode where it has a build. On Linux ARM64 it uses Apostate.
+`auto` follows the same order. On Linux ARM64 it uses Apostate. On an
+unsupported host it uses CloakBrowser.
 
 The launch response and `cloak-agent doctor` show the active engine, version, and
 executable. Environment values are read on each command, so you do not need to
@@ -97,6 +99,10 @@ Profiles are stored per engine:
 One process can write a profile at a time. A lock file blocks a second writer
 and reports the owner. Different profiles run together. A launch without a
 profile uses a temporary profile that is deleted on close.
+
+If a named profile already exists, cloak-agent uses its engine even when no
+backend is named. A raw `--user-data-dir` stays on CloakBrowser unless you name
+an engine, because a plain directory does not record its engine.
 
 ## Install
 

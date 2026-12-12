@@ -13,7 +13,15 @@ export default defineConfig({
     projects: [
       { extends: true, test: { name: 'unit', include: ['tests/*.test.ts'], exclude: nativeTests } },
       // A free CloakBrowser license allows one running Chromium process.
-      { extends: true, test: { name: 'browser', include: nativeTests, fileParallelism: false } },
+      {
+        extends: true,
+        test: {
+          name: 'browser',
+          include: nativeTests,
+          fileParallelism: false,
+          env: { CLOAK_AGENT_BACKEND: 'cloakbrowser' },
+        },
+      },
     ],
   },
 });

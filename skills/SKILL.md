@@ -61,10 +61,10 @@ cloak-agent launch https://example.com --backend auto
 
 | Value | Engine | Notes |
 |-------|--------|-------|
-| `cloakbrowser` | CloakBrowser Pro | Default; keeps licenses, profiles, and stealth flags |
-| `aliasmode` | AliasMode Chromium | Standalone build; auto-discovers under `~/.cloak-agent/backends/aliasmode` |
-| `apostate` | Apostate | Official Node SDK; resolves and verifies its browser |
-| `auto` | AliasMode or Apostate | AliasMode where it builds; Apostate on Linux ARM64 |
+| `aliasmode` | AliasMode Chromium | Preferred; auto-discovers under `~/.cloak-agent/backends/aliasmode` |
+| `apostate` | Apostate | Next choice; official Node SDK resolves and verifies its browser |
+| `cloakbrowser` | CloakBrowser Pro | Stealth flags, licenses, and existing profiles |
+| `auto` | AliasMode, Apostate, or CloakBrowser | Same order; safe fallback on unsupported hosts |
 
 The launch response and `cloak-agent doctor` report `backend`,
 `backendVersion`, and `executablePath`. Unsupported flags fail before launch
@@ -75,8 +75,9 @@ CloakBrowser-only options.
 Named profiles are separated by engine:
 `~/.cloak-agent/profiles/<name>` for CloakBrowser and
 `~/.cloak-agent/profiles/<backend>/<name>` for the others. A persistent profile
-is locked to one process. Launches without a profile use a temporary profile
-that is deleted on close.
+keeps the engine that created it. A raw `--user-data-dir` stays on CloakBrowser
+unless you name an engine. A persistent profile is locked to one process.
+Launches without a profile use a temporary profile that is deleted on close.
 
 ```bash
 cloak-agent profile create shop --backend=aliasmode

@@ -8,10 +8,11 @@ status: active
 
 ## Result
 
-`launch` now accepts `--backend cloakbrowser|aliasmode|apostate|auto` and the
-daemon honors `CLOAK_AGENT_BACKEND`. CloakBrowser remains the default on every
-platform. The launch response, `runtime_status`, and `doctor` report the
-effective backend, version, and executable.
+`launch` accepts `--backend aliasmode|apostate|cloakbrowser|auto` and the daemon
+honors `CLOAK_AGENT_BACKEND`. New sessions prefer AliasMode where it publishes a
+build, then Apostate on Linux ARM64, then CloakBrowser. Named profiles keep the
+engine that created them. The launch response, `runtime_status`, and `doctor`
+report the effective backend, version, and executable.
 
 AliasMode runs as a standalone build through the existing Playwright path.
 Apostate runs through its official Node SDK (`@heretic-tech/apostate` 0.5.1),
@@ -23,16 +24,16 @@ check, and one-process session limit untouched.
 
 | Host | No flag | `--backend auto` |
 | - | - | - |
-| macOS arm64/x64 | cloakbrowser | aliasmode |
-| Windows x64 | cloakbrowser | aliasmode |
-| Linux x64 | cloakbrowser | aliasmode |
-| Linux arm64 | cloakbrowser | apostate |
-| Windows arm64 | cloakbrowser | error: no alternate build |
+| macOS arm64/x64 | aliasmode | aliasmode |
+| Windows x64 | aliasmode | aliasmode |
+| Linux x64 | aliasmode | aliasmode |
+| Linux arm64 | apostate | apostate |
+| Windows arm64 | cloakbrowser | cloakbrowser |
 
-CloakBrowser stays the default because switching it would change stealth
-behavior, license enforcement, fingerprint args, and every existing profile
-without the caller asking. `auto` is opt-in and resolves before launch; no
-engine changes after a launch failure.
+New named profiles use the preferred engine. Existing named profiles resolve to
+their stored engine before the preference runs, and raw `--user-data-dir` paths
+stay on CloakBrowser because they carry no engine record. The default is
+resolved before launch; no engine changes after a launch failure.
 
 ## Usage
 
@@ -105,11 +106,13 @@ Host: m1pro-server, macOS arm64 (darwin 27.2.0). Gate: `server-pressure gate
 | - | - |
 | `go test ./...` | pass |
 | `go build ./...` | pass |
-| `npx vitest run` (full daemon suite) | 23 files, 178 passed, 8 skipped |
-| New backend unit tests (`tests/backends.test.ts`) | 20 passed |
+| `npx vitest run` (full daemon suite) | 23 files, 177 passed, 8 skipped |
+| New backend unit tests (`tests/backends.test.ts`) | 19 passed |
 | Live AliasMode suite (`tests/backend-live.test.ts`) | 4 passed |
 | Live Apostate suite | 4 passed |
-| CLI launch, default backend | `cloakbrowser` 158.0.8127.36.1 |
+| CLI launch, default backend | `aliasmode` 159.0.8154.34 |
+| Legacy named profile without `--backend` | `cloakbrowser` |
+| Raw `--user-data-dir` without `--backend` | `cloakbrowser` |
 | CLI launch, AliasMode | 159.0.8154.34 |
 | CLI launch, Apostate | 155.0.8059.31 |
 | Two concurrent keyless sessions, cookie isolation | pass on both alternates |
@@ -198,9 +201,9 @@ update used `git merge --ff-only` and left those edits in place.
 
 ## Reusable Lessons
 
-Defaulting a new engine silently breaks more than it improves: existing
-profiles, license state, and stealth expectations are part of the contract.
-Keep the old default, make the new engine explicit, and resolve before launch.
+Changing the default is safe only when existing named profiles are detected
+first; raw user-data directories need an explicit engine. Prefer the new engine
+for fresh sessions and resolve before launch.
 A lock file beside the profile catches the multi-process case that an in-process
 mutex cannot. Playwright's `--use-mock-keychain` makes Chromium cookie encryption
 ephemeral on macOS, so profile persistence tests should assert storage that is

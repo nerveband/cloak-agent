@@ -61,21 +61,26 @@ export function apostateSupported(platform: NodeJS.Platform = hostPlatform(), ar
 }
 
 /**
- * Resolve the effective backend. CloakBrowser stays the default so existing
- * invocations, profiles, licenses, and stealth behavior keep their engine.
- * "auto" prefers AliasMode where it publishes a build and Apostate on Linux
- * ARM64, where AliasMode does not.
+ * Prefer AliasMode, then Apostate, then CloakBrowser. Named profiles keep
+ * their recorded engine before this runs; raw user-data directories stay on
+ * CloakBrowser unless the caller names an engine.
  */
+export function preferredBackend(
+  platform: NodeJS.Platform = hostPlatform(),
+  arch: string = hostArch(),
+): Backend {
+  if (aliasmodeSupported(platform, arch)) return 'aliasmode';
+  if (apostateSupported(platform, arch)) return 'apostate';
+  return 'cloakbrowser';
+}
+
 export function selectBackend(
   requested: BackendPreference | undefined,
   platform: NodeJS.Platform = hostPlatform(),
   arch: string = hostArch(),
 ): Backend {
-  if (!requested) return 'cloakbrowser';
-  if (requested !== 'auto') return requested;
-  if (aliasmodeSupported(platform, arch)) return 'aliasmode';
-  if (apostateSupported(platform, arch)) return 'apostate';
-  throw new Error(`No alternate Chromium backend publishes a build for ${platform}/${arch}. Use --backend cloakbrowser or an explicit executable path.`);
+  if (requested && requested !== 'auto') return requested;
+  return preferredBackend(platform, arch);
 }
 
 const FLAGS: Partial<Record<keyof BrowserLaunchOptions, string>> = {

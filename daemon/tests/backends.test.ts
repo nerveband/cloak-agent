@@ -27,21 +27,20 @@ afterEach(async () => {
 });
 
 describe('backend selection', () => {
-  it('keeps CloakBrowser as the default for existing invocations', () => {
-    expect(selectBackend(undefined)).toBe('cloakbrowser');
+  it('prefers AliasMode, then Apostate, then CloakBrowser', () => {
+    expect(selectBackend(undefined, 'darwin', 'arm64')).toBe('aliasmode');
+    expect(selectBackend(undefined, 'linux', 'x64')).toBe('aliasmode');
+    expect(selectBackend(undefined, 'linux', 'arm64')).toBe('apostate');
+    expect(selectBackend(undefined, 'freebsd', 'x64')).toBe('cloakbrowser');
   });
 
-  it('honors an explicit backend', () => {
+  it('honors an explicit backend and auto uses the same preference', () => {
     for (const backend of ['aliasmode', 'apostate', 'cloakbrowser'] as const) {
-      expect(selectBackend(backend)).toBe(backend);
+      expect(selectBackend(backend, 'darwin', 'arm64')).toBe(backend);
+      expect(selectBackend('auto', 'darwin', 'arm64')).toBe('aliasmode');
     }
-  });
-
-  it('prefers AliasMode on supported hosts and Apostate on Linux ARM64', () => {
-    expect(selectBackend('auto', 'darwin', 'arm64')).toBe('aliasmode');
-    expect(selectBackend('auto', 'linux', 'x64')).toBe('aliasmode');
     expect(selectBackend('auto', 'linux', 'arm64')).toBe('apostate');
-    expect(() => selectBackend('auto', 'freebsd', 'x64')).toThrow(/No alternate Chromium backend/);
+    expect(selectBackend('auto', 'freebsd', 'x64')).toBe('cloakbrowser');
   });
 
   it('knows which upstream publishes a build per platform', () => {
