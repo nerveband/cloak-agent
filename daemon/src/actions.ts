@@ -16,7 +16,7 @@ import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchema
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
 import { listProfiles, listProfilesByBackend, ensureProfileDir, detectProfileBackend } from './stealth.js';
-import { selectAvailableBackend } from './backends.js';
+import { parseBackend, resolveAliasMode, selectAvailableBackend } from './backends.js';
 import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
 import { annotateScreenshot } from './annotated-screenshot.js';
 import { compareImages, compareSnapshots, decodeImage } from './capture-diff.js';
@@ -113,7 +113,7 @@ export async function executeCommand(
 
   try {
     if (browser.isLaunched() && !command.dryRun) {
-      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_list', 'stealth_binary', 'stealth_license',
+      if (command.relaunch && !['launch', 'close', 'schema', 'runtime_status', 'profile_create', 'profile_list', 'stealth_binary', 'stealth_license',
         'state_list', 'state_show', 'state_clear', 'state_clean', 'state_rename'].includes(command.action)) {
         const previousURL = browser.getPage().url();
         await saveAutomaticRestore(browser);
@@ -1936,7 +1936,19 @@ export async function executeCommand(
 
       case 'profile_create': {
         if (command.dryRun) return dryRun(id, `Create browser profile "${command.name}"`);
-        const backend = command.backend ?? detectProfileBackend(command.name) ?? selectAvailableBackend(undefined);
+        const requested = command.backend ?? parseBackend(process.env.CLOAK_AGENT_BACKEND);
+        const aliasOverride = command.aliasmodePath ?? process.env.CLOAK_AGENT_ALIASMODE_PATH;
+        const hasAliasMode = () => {
+          try {
+            resolveAliasMode(aliasOverride);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const backend = requested && requested !== 'auto'
+          ? requested
+          : detectProfileBackend(command.name) ?? selectAvailableBackend(requested, undefined, undefined, hasAliasMode);
         const dir = ensureProfileDir(command.name, backend);
         return successResponse(id, { name: command.name, backend, path: dir });
       }

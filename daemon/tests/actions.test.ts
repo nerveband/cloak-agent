@@ -1,9 +1,19 @@
 import type { Frame, Page } from 'playwright-core';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { executeCommand } from '../src/actions.js';
 import { BrowserManager } from '../src/browser.js';
 
-afterEach(() => vi.unstubAllGlobals());
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  delete process.env.CLOAK_AGENT_INSTALL_DIR;
+  delete process.env.CLOAK_AGENT_BACKEND;
+  await Promise.all(tempDirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
 
 describe('frame and storage actions', () => {
   it('enters a nested iframe by snapshot ref and evaluates in that frame', async () => {
@@ -46,5 +56,27 @@ describe('frame and storage actions', () => {
     expect(JSON.stringify(await executeCommand(browser, command))).toContain('"__proto__":"value"');
     expect(await executeCommand(browser, { ...command, key: '' }))
       .toMatchObject({ ok: true, data: { key: '', value: 'empty key' } });
+  });
+
+  it('honors CLOAK_AGENT_BACKEND on profile_create and counts all backends in profile_list', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'cloak-actions-prof-'));
+    tempDirs.push(dir);
+    process.env.CLOAK_AGENT_INSTALL_DIR = dir;
+    process.env.CLOAK_AGENT_BACKEND = 'apostate';
+    const browser = new BrowserManager();
+
+    const created = await executeCommand(browser, { id: 'p1', action: 'profile_create', name: 'shop' });
+    expect(created).toMatchObject({ ok: true, data: { name: 'shop', backend: 'apostate' } });
+    expect(browser.isLaunched()).toBe(false);
+
+    const listed = await executeCommand(browser, { id: 'p2', action: 'profile_list' });
+    expect(listed).toMatchObject({
+      ok: true,
+      data: {
+        profiles: ['shop'],
+        count: 1,
+        byBackend: { cloakbrowser: [], aliasmode: [], apostate: ['shop'] },
+      },
+    });
   });
 });

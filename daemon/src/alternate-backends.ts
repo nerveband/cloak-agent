@@ -1,6 +1,6 @@
 import { chromium, type BrowserContext, type BrowserContextOptions } from 'playwright-core';
 import { launchPersistentContext as launchApostateContext } from '@heretic-tech/apostate';
-import { browserPrivacyArgs } from './browser-privacy.js';
+import { browserPrivacyArgs, sanitizeBrowserIdentity, sanitizeIdentityHeaders } from './browser-privacy.js';
 import { aliasmodeSeedArg } from './backends.js';
 import type { LaunchProxy } from './launch-proxy.js';
 import type { BrowserLaunchOptions } from './browser.js';
@@ -11,6 +11,7 @@ export interface AlternateLaunchContext {
   headless: boolean;
   proxy?: LaunchProxy;
   restrictPeers: boolean;
+  domainsRestricted?: boolean;
   viewport?: { width: number; height: number };
   contextOptions: BrowserContextOptions;
 }
@@ -45,22 +46,47 @@ export async function launchAliasMode(options: BrowserLaunchOptions, context: Al
   if (options.timezone && !hasArg(args, '--fingerprint-timezone')) args.push(`--fingerprint-timezone=${options.timezone}`);
   if (options.locale && !hasArg(args, '--fingerprint-locale')) args.push(`--fingerprint-locale=${options.locale}`);
   if (context.viewport && !hasArg(args, '--window-size')) args.push(`--window-size=${context.viewport.width},${context.viewport.height}`);
-  if (options.userAgent && !hasArg(args, '--user-agent')) args.push(`--user-agent=${options.userAgent}`);
+  if (options.userAgent && !hasArg(args, '--user-agent')) {
+    const userAgent = context.headless ? sanitizeBrowserIdentity(options.userAgent) : options.userAgent;
+    args.push(`--user-agent=${userAgent}`);
+  }
+  if (context.domainsRestricted && !hasArg(args, '--disable-background-networking')) {
+    args.push('--disable-background-networking');
+  }
   if (options.extensionPaths?.length) {
     const paths = options.extensionPaths.join(',');
     args.push(`--disable-extensions-except=${paths}`, `--load-extension=${paths}`);
   }
 
+  const contextOptions: BrowserContextOptions = { ...context.contextOptions };
+  if (context.headless && contextOptions.userAgent) {
+    contextOptions.userAgent = sanitizeBrowserIdentity(contextOptions.userAgent);
+  }
+  if (context.headless && contextOptions.extraHTTPHeaders) {
+    contextOptions.extraHTTPHeaders = sanitizeIdentityHeaders(contextOptions.extraHTTPHeaders);
+  }
+
+  const ignoreDefaultArgs = [
+    '--enable-automation',
+    '--enable-unsafe-swiftshader',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    ...(options.extensionPaths?.length ? ['--disable-extensions'] : []),
+  ];
+
   return chromium.launchPersistentContext(context.userDataDir, {
+    ...options.launchOptions,
     executablePath: context.executablePath,
+    chromiumSandbox: true,
+    ignoreDefaultArgs,
     headless: context.headless,
     args: browserPrivacyArgs(args, context.restrictPeers),
     ...(proxy ? { proxy } : {}),
     ...(context.viewport ? { viewport: context.viewport } : { viewport: null }),
     ...(options.colorScheme ? { colorScheme: options.colorScheme } : {}),
     ...(options.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: options.ignoreHTTPSErrors } : {}),
-    ...context.contextOptions,
-    ...options.launchOptions,
+    ...contextOptions,
   });
 }
 
@@ -77,8 +103,15 @@ export async function launchApostate(
   options: BrowserLaunchOptions,
   context: AlternateLaunchContext,
 ): Promise<{ context: BrowserContext; identity: AlternateIdentity }> {
-  const args = [...(options.args ?? [])];
-  if (options.userAgent && !hasArg(args, '--user-agent')) args.push(`--user-agent=${options.userAgent}`);
+  const rawArgs = [...(options.args ?? [])];
+  if (options.userAgent && !hasArg(rawArgs, '--user-agent')) {
+    const userAgent = context.headless ? sanitizeBrowserIdentity(options.userAgent) : options.userAgent;
+    rawArgs.push(`--user-agent=${userAgent}`);
+  }
+  if (context.domainsRestricted && !hasArg(rawArgs, '--disable-background-networking')) {
+    rawArgs.push('--disable-background-networking');
+  }
+  const args = browserPrivacyArgs(rawArgs, context.restrictPeers);
   const proxy = apostateProxy(context.proxy);
   const raw = await launchApostateContext(context.userDataDir, {
     ...(options.fingerprintSeed !== undefined ? { fingerprint: options.fingerprintSeed } : {}),
@@ -88,6 +121,7 @@ export async function launchApostate(
     geoip: options.geoip ?? false,
     ...(proxy ? { proxy } : {}),
     headless: context.headless,
+    chromiumSandbox: true,
     ...(args.length ? { args } : {}),
     ...(context.executablePath ? { executablePath: context.executablePath } : {}),
     driver: 'playwright-core',

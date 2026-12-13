@@ -1296,15 +1296,20 @@ func ParseArgs(args []string) (map[string]interface{}, error) {
 			}
 			m := map[string]interface{}{"action": "profile_create", "name": rest[1]}
 			if len(rest) > 2 {
-				backend := strings.TrimPrefix(rest[2], "--backend=")
-				if backend == rest[2] {
-					return nil, fmt.Errorf("profile create accepts only --backend=<name> after the profile name")
+				var backend string
+				switch {
+				case len(rest) == 3 && strings.HasPrefix(rest[2], "--backend="):
+					backend = strings.TrimPrefix(rest[2], "--backend=")
+				case len(rest) == 4 && rest[2] == "--backend":
+					backend = rest[3]
+				default:
+					return nil, fmt.Errorf("profile create accepts only --backend <name> or --backend=<name> after the profile name")
 				}
 				switch backend {
-				case "cloakbrowser", "aliasmode", "apostate":
+				case "cloakbrowser", "aliasmode", "apostate", "auto":
 					m["backend"] = backend
 				default:
-					return nil, fmt.Errorf("unknown backend %q: use cloakbrowser, aliasmode, or apostate", backend)
+					return nil, fmt.Errorf("unknown backend %q: use cloakbrowser, aliasmode, apostate, or auto", backend)
 				}
 			}
 			return m, nil

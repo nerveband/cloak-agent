@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -244,5 +245,105 @@ func TestLostDaemonResponseDoesNotRecommendRetryingMutations(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestStopDaemonGracefulSIGTERMAndCleanup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGTERM graceful shutdown test is Unix-only")
+	}
+	dir, err := os.MkdirTemp("", "ca-stop-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("CLOAK_AGENT_SOCKET_DIR", dir)
+	session := "graceful"
+	marker := filepath.Join(dir, "sigterm-seen")
+	ready := filepath.Join(dir, "ready")
+	script := fmt.Sprintf("trap 'touch %q; exit 0' TERM; touch %q; while true; do sleep 0.05; done", marker, ready)
+	child := exec.Command("sh", "-c", script)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- child.Wait() }()
+	readyDeadline := time.Now().Add(3 * time.Second)
+	for !fileExists(ready) && time.Now().Before(readyDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !fileExists(ready) {
+		_ = child.Process.Kill()
+		t.Fatal("child process did not become ready")
+	}
+
+	if err := os.WriteFile(GetPidFile(session), []byte(fmt.Sprint(child.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(GetStreamPortFile(session), []byte("55555"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StopDaemon(session); err != nil {
+		t.Fatalf("StopDaemon failed: %v", err)
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("child process did not exit")
+	}
+	if !fileExists(marker) {
+		t.Fatal("expected StopDaemon to deliver SIGTERM before SIGKILL")
+	}
+	if fileExists(GetPidFile(session)) || fileExists(GetStreamPortFile(session)) {
+		t.Fatal("expected StopDaemon to remove pid and stream files")
+	}
+}
+
+func TestSendCommandPreservesActiveIncompatibleDaemon(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ca-ver-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	t.Setenv("CLOAK_AGENT_SOCKET_DIR", dir)
+	session := "active-old"
+	network := "unix"
+	if runtime.GOOS == "windows" {
+		network = "tcp"
+	}
+	listener, err := net.Listen(network, GetSocketPath(session))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err = os.WriteFile(GetPidFile(session), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		if _, err = reader.ReadString('\n'); err != nil {
+			done <- err
+			return
+		}
+		// Report an older daemon with an active launched browser.
+		raw := `{"id":"_version","ok":true,"data":{"version":"0.6.0","launched":true,"contextCount":1,"tabs":[{"index":0,"url":"https://example.com","title":"Example"}],"recording":{"active":false}}}`
+		_, err = conn.Write([]byte(raw + "\n"))
+		done <- err
+	}()
+	payload := []byte(`{"id":"1","action":"title"}`)
+	_, err = SendCommand(session, payload, time.Second)
+	var cliErr *CLIError
+	if !errors.As(err, &cliErr) || cliErr.Code != "daemon_version_mismatch" {
+		t.Fatalf("expected daemon_version_mismatch for active old daemon, got %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

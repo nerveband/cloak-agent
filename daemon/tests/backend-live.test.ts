@@ -121,4 +121,20 @@ suite(`live ${backend} backend`, () => {
     expect(await manager.getPage().textContent('#value')).toBe('proxied');
     expect(authorization).toBe(`Basic ${Buffer.from('user:secret').toString('base64')}`);
   }, 120_000);
+
+  it('replays extra HTTP headers across relaunch and resets backend on close', async () => {
+    const site = await fixture();
+    const manager = await start(new BrowserManager(), {});
+    await manager.setExtraHTTPHeaders({ 'X-Backend-Test': 'kept' });
+    await manager.launch({ backend });
+    let seenHeader = '';
+    await manager.getContext().route(`${site.origin}/**`, route => {
+      seenHeader = route.request().headers()['x-backend-test'] ?? '';
+      return route.fulfill({ contentType: 'text/html', body: '<p id="ok">yes</p>' });
+    });
+    await manager.getPage().goto(`${site.origin}/check`);
+    expect(seenHeader).toBe('kept');
+    await manager.close();
+    expect((await manager.getRuntimeStatus()).backend).toBe('unset');
+  }, 120_000);
 });

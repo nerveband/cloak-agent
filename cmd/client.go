@@ -356,11 +356,12 @@ func StopDaemon(session string) error {
 	if err != nil {
 		return fmt.Errorf("failed to find daemon process: %w", err)
 	}
-	if err := proc.Kill(); err != nil {
+	if err := terminateProcess(proc); err != nil {
 		return fmt.Errorf("failed to stop daemon: %w", err)
 	}
 	_ = os.Remove(GetSocketPath(session))
 	_ = os.Remove(GetPidFile(session))
+	_ = os.Remove(GetStreamPortFile(session))
 	return nil
 }
 
@@ -368,6 +369,10 @@ func StopDaemon(session string) error {
 // returns the raw response bytes. It auto-starts the daemon if it is not
 // already running.
 func SendCommand(session string, command []byte, timeout time.Duration) ([]byte, error) {
+	return sendCommand(session, command, timeout, false)
+}
+
+func sendCommand(session string, command []byte, timeout time.Duration, recycled bool) ([]byte, error) {
 	if !IsDaemonRunning(session) {
 		if err := StartDaemon(session); err != nil {
 			return nil, fmt.Errorf("failed to start daemon: %w", err)
@@ -419,13 +424,30 @@ func SendCommand(session string, command []byte, timeout time.Duration) ([]byte,
 	var handshake struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			Version string `json:"version"`
+			Version      string        `json:"version"`
+			Launched     bool          `json:"launched"`
+			ContextCount int           `json:"contextCount"`
+			Tabs         []interface{} `json:"tabs"`
+			Recording    struct {
+				Active bool `json:"active"`
+			} `json:"recording"`
 		} `json:"data"`
 	}
 	if err = json.Unmarshal(status, &handshake); err != nil {
 		return nil, err
 	}
 	if !handshake.OK || (Version != "dev" && handshake.Data.Version != Version) {
+		var req struct {
+			Action string `json:"action"`
+		}
+		_ = json.Unmarshal(command, &req)
+		idle := handshake.OK && !handshake.Data.Launched && handshake.Data.ContextCount == 0 && len(handshake.Data.Tabs) == 0 && !handshake.Data.Recording.Active
+		if !recycled && idle && req.Action != "runtime_status" {
+			_ = conn.Close()
+			if stopErr := StopDaemon(session); stopErr == nil {
+				return sendCommand(session, command, timeout, true)
+			}
+		}
 		return nil, NewCLIError("daemon_version_mismatch", fmt.Sprintf("session %q uses an incompatible daemon (%s; CLI %s)", session, handshake.Data.Version, Version), "Use a new --session or explicitly restart this session; existing work was not stopped.", false, ExitDaemon)
 	}
 	response, err := exchange(command, true)

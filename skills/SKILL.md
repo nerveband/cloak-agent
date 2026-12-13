@@ -50,8 +50,10 @@ cloak-agent stealth status
 
 ## Browser backends
 
-CloakBrowser stays the default. Pick another engine per launch with
-`--backend`, or set `CLOAK_AGENT_BACKEND` in the CLI environment:
+New sessions prefer AliasMode when it is installed, then Apostate where
+supported, then CloakBrowser. Existing named profiles keep the engine that
+created them. Pick a specific engine per launch with `--backend`, or set
+`CLOAK_AGENT_BACKEND` in the CLI environment:
 
 ```bash
 cloak-agent launch https://example.com --backend aliasmode
@@ -80,7 +82,7 @@ unless you name an engine. A persistent profile is locked to one process.
 Launches without a profile use a temporary profile that is deleted on close.
 
 ```bash
-cloak-agent profile create shop --backend=aliasmode
+cloak-agent profile create shop --backend aliasmode
 cloak-agent launch https://example.com --backend aliasmode --profile shop
 ```
 
@@ -238,8 +240,8 @@ These don't exist in other browser CLIs:
 cloak-agent stealth status                # Run 30 bot detection tests
 cloak-agent fingerprint rotate            # New browser identity (random seed)
 cloak-agent fingerprint rotate --seed 42  # Deterministic fingerprint
-cloak-agent profile create shopping       # Persistent CloakBrowser profile
-cloak-agent profile create shop --backend=aliasmode  # Per-engine profile
+cloak-agent profile create shopping                  # Persistent profile on default engine
+cloak-agent profile create shop --backend aliasmode  # Per-engine profile
 cloak-agent profile list                  # List profiles
 ```
 

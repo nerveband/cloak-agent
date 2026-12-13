@@ -1,11 +1,24 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   buildStealthArgs,
+  detectProfileBackend,
+  ensureProfileDir,
   getDefaultFingerprintPlatform,
   getProfileDir,
   listProfiles,
+  listProfilesByBackend,
   getDefaultStealthConfig,
 } from '../src/stealth.js';
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  delete process.env.CLOAK_AGENT_INSTALL_DIR;
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('buildStealthArgs', () => {
   it('adds the native platform without duplicating other CloakBrowser defaults', () => {
@@ -77,5 +90,27 @@ describe('profiles', () => {
   it('listProfiles returns array', () => {
     const profiles = listProfiles();
     expect(Array.isArray(profiles)).toBe(true);
+  });
+
+  it('respects CLOAK_AGENT_INSTALL_DIR, lists all backends, and validates names', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cloak-stealth-prof-'));
+    tempDirs.push(dir);
+    process.env.CLOAK_AGENT_INSTALL_DIR = dir;
+
+    ensureProfileDir('legacy-cb', 'cloakbrowser');
+    ensureProfileDir('shop-am', 'aliasmode');
+    ensureProfileDir('acct-ap', 'apostate');
+
+    expect(listProfilesByBackend()).toEqual({
+      cloakbrowser: ['legacy-cb'],
+      aliasmode: ['shop-am'],
+      apostate: ['acct-ap'],
+    });
+    expect(listProfiles()).toEqual(['acct-ap', 'legacy-cb', 'shop-am']);
+    expect(detectProfileBackend('shop-am')).toBe('aliasmode');
+    // Backend container directory name must not be misdetected as a CloakBrowser profile.
+    expect(detectProfileBackend('aliasmode')).toBeUndefined();
+    expect(() => getProfileDir('../escape', 'aliasmode')).toThrow(/Invalid profile name/);
+    expect(() => getProfileDir('aliasmode', 'cloakbrowser')).toThrow(/reserved/);
   });
 });

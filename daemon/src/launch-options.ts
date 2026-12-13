@@ -70,6 +70,9 @@ export async function buildLaunchOptions(command: LaunchCommand): Promise<Browse
   if (command.userAgent) options.userAgent = command.userAgent;
   if (command.viewport) options.viewport = command.viewport;
   if (command.executablePath) options.executablePath = command.executablePath;
+  if (command.aliasmodePath) options.aliasmodePath = command.aliasmodePath;
+  if (command.apostatePath) options.apostatePath = command.apostatePath;
+  if (command.cloakbrowserPath) options.cloakbrowserPath = command.cloakbrowserPath;
   if (command.storageState) options.storageState = command.storageState;
   if (command.ignoreHTTPSErrors !== undefined) options.ignoreHTTPSErrors = command.ignoreHTTPSErrors;
   if (command.profile) options.profile = command.profile;

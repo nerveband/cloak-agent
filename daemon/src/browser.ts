@@ -3,16 +3,17 @@
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Response as BrowserResponse, Disposable } from 'playwright-core';
 import type { LaunchContextOptions } from 'cloakbrowser';
 import { buildContextOptions, humanizeBrowser } from 'cloakbrowser';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acquireProfileLock, type ProfileLock } from './profile-lock.js';
+import { acquireProfileLock, releaseProfileLockSync, type ProfileLock } from './profile-lock.js';
 import {
   apostateExecutable, assertBackendOptions, parseBackend, resolveAliasMode, selectAvailableBackend,
   type Backend, type BackendIdentity, type BackendPreference,
 } from './backends.js';
 import { launchAliasMode, launchApostate } from './alternate-backends.js';
-import { buildStealthArgs, detectProfileBackend, ensureProfileDir, getDefaultFingerprintPlatform } from './stealth.js';
+import { buildStealthArgs, detectProfileBackend, ensureProfileDir, getDefaultFingerprintPlatform, getProfileDir } from './stealth.js';
 import { fingerprintSeedArg, resolveCloakBrowser } from './browser-runtime.js';
 import { getEnhancedSnapshot, type RefData, type SnapshotOptions } from './snapshot.js';
 import { TabLifecycle, type TabKeep } from './tab-lifecycle.js';
@@ -51,6 +52,9 @@ export interface BrowserLaunchOptions extends StealthOptions {
   timezone?: string;
   geoip?: boolean;
   executablePath?: string;
+  aliasmodePath?: string;
+  apostatePath?: string;
+  cloakbrowserPath?: string;
   userDataDir?: string;
   browserVersion?: string;
   releaseChannel?: 'stable' | 'preview';
@@ -228,21 +232,49 @@ export class BrowserManager {
     }
 
     const explicitBackend = options.backend ?? parseBackend(process.env.CLOAK_AGENT_BACKEND);
+    const aliasOverride = options.aliasmodePath ?? process.env.CLOAK_AGENT_ALIASMODE_PATH;
+    const hasAliasMode = () => {
+      try {
+        resolveAliasMode(explicitBackend === 'aliasmode' ? (options.executablePath ?? aliasOverride) : aliasOverride);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const profileBackend = !explicitBackend && options.profile ? detectProfileBackend(options.profile) : undefined;
     const backend = explicitBackend || profileBackend || options.userDataDir
-      ? (explicitBackend ? selectAvailableBackend(explicitBackend) : profileBackend ?? 'cloakbrowser')
-      : selectAvailableBackend(undefined);
+      ? (explicitBackend ? selectAvailableBackend(explicitBackend, undefined, undefined, hasAliasMode) : profileBackend ?? 'cloakbrowser')
+      : selectAvailableBackend(undefined, undefined, undefined, hasAliasMode);
     assertBackendOptions(backend, options);
-    if (backend === 'apostate' && typeof proxy === 'object' && proxy?.bypass) {
+    if (backend === 'apostate' && typeof proxy === 'object' && proxy?.bypass && proxy.bypass !== '<-loopback>') {
       throw new Error('The apostate backend does not support proxy bypass; route only the browser through the proxy.');
     }
+
+    // Validate and resolve the selected backend binary before creating a new
+    // persistent profile directory so a missing build never poisons future runs.
+    const resolvedCloak = backend === 'cloakbrowser'
+      ? resolveCloakBrowser(options.executablePath ?? options.cloakbrowserPath, options.browserVersion, options.releaseChannel)
+      : undefined;
+    const resolvedAlias = backend === 'aliasmode'
+      ? resolveAliasMode(options.executablePath ?? options.aliasmodePath)
+      : undefined;
+    const resolvedApostateExe = backend === 'apostate'
+      ? (apostateExecutable(options.executablePath ?? options.apostatePath) ?? '')
+      : '';
 
     let preparedCATrust: PreparedCATrust | null = null;
     let preparedProxy: PreparedProxy | undefined;
     let profileLock: ProfileLock | undefined;
     let transientProfileDir: string | undefined;
+    let createdProfileDir: string | undefined;
     try {
-      const namedProfileDir = options.profile ? ensureProfileDir(options.profile, backend) : undefined;
+      let namedProfileDir: string | undefined;
+      if (options.profile) {
+        const targetDir = getProfileDir(options.profile, backend);
+        const existed = existsSync(targetDir);
+        namedProfileDir = ensureProfileDir(options.profile, backend);
+        if (!existed) createdProfileDir = namedProfileDir;
+      }
       const userDataDir = options.userDataDir ?? namedProfileDir
         ?? (backend === 'cloakbrowser' ? undefined : await mkdtemp(join(tmpdir(), `cloak-agent-${backend}-`)));
       if (!options.userDataDir && !namedProfileDir) transientProfileDir = userDataDir;
@@ -265,7 +297,7 @@ export class BrowserManager {
       let identity: BackendIdentity;
       let cloakOptions: LaunchContextOptions | undefined;
       if (backend === 'cloakbrowser') {
-        const cloakIdentity = resolveCloakBrowser(options.executablePath, options.browserVersion, options.releaseChannel);
+        const cloakIdentity = resolvedCloak!;
         const { executable: executablePath, version } = cloakIdentity;
         const args = browserPrivacyArgs(buildStealthArgs(options), restrictPeers);
         if (domains) args.push('--disable-background-networking');
@@ -338,21 +370,15 @@ export class BrowserManager {
         context = await openCloakContext(executablePath, baseOptions, userDataDir);
         this.isolatedWindowOptions = { ...baseOptions, contextOptions };
       } else {
-        let executablePath = '';
-        let version: string | undefined;
-        if (backend === 'aliasmode') {
-          const alias = resolveAliasMode(options.executablePath);
-          executablePath = alias.executable;
-          version = alias.version;
-        } else {
-          executablePath = apostateExecutable(options.executablePath) ?? '';
-        }
+        const executablePath = backend === 'aliasmode' ? resolvedAlias!.executable : resolvedApostateExe;
+        const version = backend === 'aliasmode' ? resolvedAlias!.version : undefined;
         const alternate = {
           executablePath,
           userDataDir: userDataDir as string,
           headless,
           proxy: preparedProxy?.proxy,
           restrictPeers,
+          domainsRestricted: !!domains,
           viewport: options.viewport ?? contextViewport ?? undefined,
           contextOptions,
         };
@@ -362,6 +388,7 @@ export class BrowserManager {
         } else {
           const launched = await launchApostate(options, alternate);
           context = launched.context;
+          await this.applyContextSettings(context, headless);
           identity = {
             engine: 'apostate',
             executable: launched.identity.executablePath || executablePath,
@@ -403,13 +430,44 @@ export class BrowserManager {
     } catch (error) {
       if (this.contexts.length > 0) await this.close({ preserveLaunchOptions: true }).catch(() => {});
       else await this.releaseProfileResources();
+      if (createdProfileDir) await rm(createdProfileDir, { recursive: true, force: true }).catch(() => {});
       await preparedProxy?.close().catch(() => {});
       await preparedCATrust?.cleanup();
       throw error;
     }
   }
 
+  private async applyContextSettings(context: BrowserContext, headless: boolean): Promise<void> {
+    if (this.contextSettings.extraHTTPHeaders) {
+      const headers = headless
+        ? sanitizeIdentityHeaders(this.contextSettings.extraHTTPHeaders)
+        : this.contextSettings.extraHTTPHeaders;
+      await context.setExtraHTTPHeaders(headers);
+    }
+    if (this.contextSettings.geolocation) {
+      await context.setGeolocation(this.contextSettings.geolocation);
+    }
+    if (this.contextSettings.httpCredentials) {
+      await context.setHTTPCredentials(this.contextSettings.httpCredentials);
+    }
+    if (this.contextSettings.offline !== undefined) {
+      await context.setOffline(this.contextSettings.offline);
+    }
+  }
+
   private async restrictContext(context: BrowserContext, domains: string[]) {
+    await context.addInitScript(() => {
+      try {
+        if ('serviceWorker' in navigator && navigator.serviceWorker) {
+          Object.defineProperty(navigator.serviceWorker, 'register', {
+            value: () => Promise.reject(new DOMException('Service workers are blocked by allowed-domains policy.', 'SecurityError')),
+            configurable: false,
+          });
+        }
+      } catch {
+        // Ignore if serviceWorker is already non-configurable or unavailable.
+      }
+    });
     await context.route('**/*', route => {
       try { assertDomain(domains, route.request().url()); }
       catch { return route.abort('blockedbyclient'); }
@@ -766,7 +824,13 @@ export class BrowserManager {
     const options = this.isolatedWindowOptions;
     const context = await this.browser.newContext(options ? buildContextOptions({
       ...options, contextOptions: { ...options.contextOptions, ...this.contextSettings },
-    }) : { ...this.contextSettings, ...(viewport ? { viewport } : {}) });
+    }) : {
+      ...this.contextSettings,
+      viewport: viewport ?? null,
+      ...(this.lastLaunchOptions?.colorScheme ? { colorScheme: this.lastLaunchOptions.colorScheme } : {}),
+      ...(this.lastLaunchOptions?.ignoreHTTPSErrors !== undefined ? { ignoreHTTPSErrors: this.lastLaunchOptions.ignoreHTTPSErrors } : {}),
+      ...(this.allowedDomains ? { serviceWorkers: 'block' as const } : {}),
+    });
     try {
       if (this.allowedDomains) await this.restrictContext(context, this.allowedDomains);
       if (this.peerConnectionsRestricted) await protectPeerConnections(context);
@@ -1193,6 +1257,12 @@ export class BrowserManager {
 
   // ── Teardown ────────────────────────────────────────────────────────────
 
+  releaseProfileLockSync(): void {
+    const lock = this.profileLock;
+    this.profileLock = undefined;
+    releaseProfileLockSync(lock);
+  }
+
   private async releaseProfileResources(): Promise<void> {
     const lock = this.profileLock;
     this.profileLock = undefined;
@@ -1227,6 +1297,7 @@ export class BrowserManager {
     try { await this.preparedProxy?.close(); } catch (error) { proxyError = error; }
     this.preparedProxy = undefined;
     this.browserIdentity = undefined;
+    this.effectiveBackend = 'unset';
     this.peerConnectionsRestricted = false;
     await this.preparedCATrust?.cleanup();
     this.preparedCATrust = null;

@@ -110,6 +110,9 @@ const launch = z.object({
   viewport: viewportObj.optional(),
   args: z.array(z.string()).optional(),
   executablePath: z.string().optional(),
+  aliasmodePath: z.string().optional(),
+  apostatePath: z.string().optional(),
+  cloakbrowserPath: z.string().optional(),
   storageState: z.string().optional(),
   ignoreHTTPSErrors: z.boolean().optional(),
   contextOptions: looseRecord.optional(),
@@ -123,6 +126,10 @@ const navigate = z.object({
   action: z.literal('navigate'),
   backend: backendEnum.optional(),
   executablePath: z.string().optional(),
+  aliasmodePath: z.string().optional(),
+  apostatePath: z.string().optional(),
+  cloakbrowserPath: z.string().optional(),
+  headless: z.boolean().optional(),
   enable: enabledFeatures,
   url: z.string(),
   waitUntil: waitUntilEnum,
@@ -397,7 +404,13 @@ const stealth_status = z.object({ ...base, action: z.literal('stealth_status') }
 const stealth_binary = z.object({ ...base, action: z.literal('stealth_binary'), executablePath: z.string().optional() });
 const stealth_license = z.object({ ...base, action: z.literal('stealth_license'), licenseFile: z.string().optional() });
 const fingerprint_rotate = z.object({ ...base, action: z.literal('fingerprint_rotate'), seed: z.number().optional() });
-const profile_create = z.object({ ...base, action: z.literal('profile_create'), name: z.string(), backend: z.enum(['cloakbrowser', 'aliasmode', 'apostate']).optional() });
+const profile_create = z.object({
+  ...base,
+  action: z.literal('profile_create'),
+  name: z.string(),
+  backend: backendEnum.optional(),
+  aliasmodePath: z.string().optional(),
+});
 const profile_list = z.object({ ...base, action: z.literal('profile_list') });
 
 // ---------------------------------------------------------------------------

@@ -31,3 +31,10 @@ func isProcessAlive(proc *os.Process) bool {
 	}
 	return exitCode == 259 // STILL_ACTIVE
 }
+
+func terminateProcess(proc *os.Process) error {
+	if !isProcessAlive(proc) {
+		return nil
+	}
+	return proc.Kill()
+}

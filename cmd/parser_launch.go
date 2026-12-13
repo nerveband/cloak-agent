@@ -244,7 +244,7 @@ func addLaunchArg(m map[string]interface{}, arg string) {
 // variables take effect per command instead of only when the daemon starts.
 func applyBackendEnvironment(m map[string]interface{}) {
 	action, _ := m["action"].(string)
-	if action != "launch" && action != "navigate" {
+	if action != "launch" && action != "navigate" && action != "profile_create" {
 		return
 	}
 	backend, _ := m["backend"].(string)
@@ -254,19 +254,40 @@ func applyBackendEnvironment(m map[string]interface{}) {
 			m["backend"] = backend
 		}
 	}
+	aliasPath := strings.TrimSpace(os.Getenv("CLOAK_AGENT_ALIASMODE_PATH"))
+	if action == "profile_create" {
+		if aliasPath != "" {
+			m["aliasmodePath"] = aliasPath
+		}
+		return
+	}
 	if _, ok := m["executablePath"]; ok {
 		return
 	}
-	path := ""
+	apostatePath := strings.TrimSpace(os.Getenv("CLOAK_AGENT_APOSTATE_PATH"))
+	cloakPath := strings.TrimSpace(os.Getenv("CLOAK_AGENT_EXECUTABLE_PATH"))
 	switch backend {
 	case "aliasmode":
-		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_ALIASMODE_PATH"))
+		if aliasPath != "" {
+			m["executablePath"] = aliasPath
+		}
 	case "apostate":
-		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_APOSTATE_PATH"))
-	case "", "cloakbrowser", "auto":
-		path = strings.TrimSpace(os.Getenv("CLOAK_AGENT_EXECUTABLE_PATH"))
-	}
-	if path != "" {
-		m["executablePath"] = path
+		if apostatePath != "" {
+			m["executablePath"] = apostatePath
+		}
+	case "cloakbrowser":
+		if cloakPath != "" {
+			m["executablePath"] = cloakPath
+		}
+	case "", "auto":
+		if aliasPath != "" {
+			m["aliasmodePath"] = aliasPath
+		}
+		if apostatePath != "" {
+			m["apostatePath"] = apostatePath
+		}
+		if cloakPath != "" {
+			m["cloakbrowserPath"] = cloakPath
+		}
 	}
 }

@@ -25,6 +25,24 @@ export interface StealthConfig {
 export const DATA_DIR = path.join(os.homedir(), '.cloak-agent');
 export const PROFILES_DIR = path.join(DATA_DIR, 'profiles');
 
+export function profilesDir(): string {
+  const root = process.env.CLOAK_AGENT_INSTALL_DIR || path.join(os.homedir(), '.cloak-agent');
+  return path.join(root, 'profiles');
+}
+
+const BACKEND_DIRS: Record<string, true> = { aliasmode: true, apostate: true };
+
+export function validateProfileName(name: string, backend?: Backend): string {
+  if (!name || name.trim() !== name || name.length > 128 || name === '.' || name === '..'
+    || name.startsWith('-') || /[/\\\x00-\x1f]/.test(name)) {
+    throw new Error(`Invalid profile name "${name}". Use a simple name without path separators.`);
+  }
+  if (backend === 'cloakbrowser' && BACKEND_DIRS[name]) {
+    throw new Error(`Profile name "${name}" is reserved for engine profile storage.`);
+  }
+  return name;
+}
+
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 /** Map Node's host platform names to CloakBrowser fingerprint platforms. */
@@ -101,19 +119,23 @@ export function buildStealthArgs(options: StealthOptions): string[] {
  * ever write the same profile data.
  */
 export function getProfileDir(name: string, backend: Backend = 'cloakbrowser'): string {
-  return backend === 'cloakbrowser' ? path.join(PROFILES_DIR, name) : path.join(PROFILES_DIR, backend, name);
+  validateProfileName(name, backend);
+  const root = profilesDir();
+  return backend === 'cloakbrowser' ? path.join(root, name) : path.join(root, backend, name);
 }
 
 /** Find the one backend that already owns a named profile. */
 export function detectProfileBackend(name: string): Backend | undefined {
-  const found = BACKENDS.filter(backend => fs.existsSync(getProfileDir(name, backend)));
+  validateProfileName(name);
+  const found = BACKENDS.filter(backend => {
+    if (backend === 'cloakbrowser' && BACKEND_DIRS[name]) return false;
+    return fs.existsSync(getProfileDir(name, backend));
+  });
   if (found.length > 1) {
     throw new Error(`Profile "${name}" exists for ${found.join(', ')}. Pass --backend to choose one.`);
   }
   return found[0];
 }
-
-const BACKEND_DIRS: Record<string, true> = { aliasmode: true, apostate: true };
 
 function directoriesIn(directory: string): string[] {
   try {
@@ -125,20 +147,22 @@ function directoriesIn(directory: string): string[] {
 
 /** Named profiles grouped by backend, for diagnostics. */
 export function listProfilesByBackend(): Record<Backend, string[]> {
-  const cloakbrowser = directoriesIn(PROFILES_DIR).filter(name => !BACKEND_DIRS[name]);
+  const root = profilesDir();
+  const cloakbrowser = directoriesIn(root).filter(name => !BACKEND_DIRS[name]);
   return {
     cloakbrowser,
-    aliasmode: directoriesIn(path.join(PROFILES_DIR, 'aliasmode')),
-    apostate: directoriesIn(path.join(PROFILES_DIR, 'apostate')),
+    aliasmode: directoriesIn(path.join(root, 'aliasmode')),
+    apostate: directoriesIn(path.join(root, 'apostate')),
   };
 }
 
 /**
- * List all existing profile directory names. Returns an empty array when the
- * profiles directory does not yet exist.
+ * List all existing profile directory names across all backends.
+ * Returns an empty array when the profiles directory does not yet exist.
  */
 export function listProfiles(): string[] {
-  return listProfilesByBackend().cloakbrowser;
+  const grouped = listProfilesByBackend();
+  return [...new Set([...grouped.cloakbrowser, ...grouped.aliasmode, ...grouped.apostate])].sort();
 }
 
 /**

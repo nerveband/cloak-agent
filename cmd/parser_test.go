@@ -251,8 +251,29 @@ func TestParseArgs_ProfileCreateBackend(t *testing.T) {
 	assertEq(t, m, "action", "profile_create")
 	assertEq(t, m, "name", "shop")
 	assertEq(t, m, "backend", "aliasmode")
+
+	spaced, err := ParseArgs([]string{"profile", "create", "shop", "--backend", "apostate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, spaced, "action", "profile_create")
+	assertEq(t, spaced, "name", "shop")
+	assertEq(t, spaced, "backend", "apostate")
+
+	auto, err := ParseArgs([]string{"profile", "create", "shop", "--backend", "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEq(t, auto, "backend", "auto")
+
 	if _, err := ParseArgs([]string{"profile", "create", "shop", "--backend=chrome"}); err == nil {
 		t.Fatal("profile create accepted an unknown backend")
+	}
+	if _, err := ParseArgs([]string{"profile", "create", "shop", "--backend"}); err == nil {
+		t.Fatal("profile create accepted --backend without a value")
+	}
+	if _, err := ParseArgs([]string{"profile", "create", "shop", "--backend=aliasmode", "extra"}); err == nil {
+		t.Fatal("profile create accepted trailing arguments")
 	}
 }
 
@@ -1241,6 +1262,8 @@ func TestInspectCommand(t *testing.T) {
 func TestApplyBackendEnvironment(t *testing.T) {
 	t.Setenv("CLOAK_AGENT_BACKEND", "aliasmode")
 	t.Setenv("CLOAK_AGENT_ALIASMODE_PATH", "/opt/aliasmode/Chromium")
+	t.Setenv("CLOAK_AGENT_APOSTATE_PATH", "/opt/apostate/Chromium")
+	t.Setenv("CLOAK_AGENT_EXECUTABLE_PATH", "/opt/cloak/Chromium")
 
 	m := map[string]interface{}{"action": "navigate", "url": "https://example.com"}
 	applyBackendEnvironment(m)
@@ -1251,6 +1274,22 @@ func TestApplyBackendEnvironment(t *testing.T) {
 	applyBackendEnvironment(explicit)
 	assertEq(t, explicit, "backend", "apostate")
 	assertEq(t, explicit, "executablePath", "/opt/apostate/node")
+
+	profileCreate := map[string]interface{}{"action": "profile_create", "name": "shop"}
+	applyBackendEnvironment(profileCreate)
+	assertEq(t, profileCreate, "backend", "aliasmode")
+	assertEq(t, profileCreate, "aliasmodePath", "/opt/aliasmode/Chromium")
+	assertNoKey(t, profileCreate, "executablePath")
+
+	// When backend is empty or auto, keep per-engine path overrides separate so
+	// CLOAK_AGENT_EXECUTABLE_PATH never overrides AliasMode or Apostate.
+	t.Setenv("CLOAK_AGENT_BACKEND", "")
+	autoNav := map[string]interface{}{"action": "navigate", "url": "https://example.com"}
+	applyBackendEnvironment(autoNav)
+	assertNoKey(t, autoNav, "executablePath")
+	assertEq(t, autoNav, "aliasmodePath", "/opt/aliasmode/Chromium")
+	assertEq(t, autoNav, "apostatePath", "/opt/apostate/Chromium")
+	assertEq(t, autoNav, "cloakbrowserPath", "/opt/cloak/Chromium")
 
 	ignored := map[string]interface{}{"action": "snapshot"}
 	applyBackendEnvironment(ignored)

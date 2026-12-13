@@ -8,9 +8,10 @@ import {
   type Backend,
 } from '../src/backends.js';
 import { acquireProfileLock } from '../src/profile-lock.js';
-import { getProfileDir } from '../src/stealth.js';
+import { detectProfileBackend, getProfileDir } from '../src/stealth.js';
 import { buildLaunchOptions } from '../src/launch-options.js';
 import { parseCommand } from '../src/protocol.js';
+import { BrowserManager } from '../src/browser.js';
 
 const dirs: string[] = [];
 
@@ -91,6 +92,8 @@ describe('backend option compatibility', () => {
   it('rejects Apostate proxy bypass and context emulation', () => {
     expect(() => assertBackendOptions('apostate', { proxy: { server: 'http://p:1', bypass: '.local' } }))
       .toThrow(/--proxy-bypass/);
+    expect(() => assertBackendOptions('apostate', { proxy: { server: 'http://p:1', bypass: '<-loopback>' } }))
+      .not.toThrow();
     expect(() => assertBackendOptions('apostate', { contextOptions: { ignoreHTTPSErrors: true } }))
       .toThrow(/--context-options/);
   });
@@ -143,6 +146,39 @@ describe('AliasMode executable resolution', () => {
     await writeFile(join(backendDir, 'current.json'), JSON.stringify({ executable: binary }));
     process.env.CLOAK_AGENT_INSTALL_DIR = install;
     expect(resolveAliasMode().executable.endsWith(join('backends', 'aliasmode', 'chromium'))).toBe(true);
+  });
+
+  it.skipIf(!aliasmodeSupported() || process.platform === 'win32')('falls back to scanning when current.json is stale, sorts versions naturally, and ignores directories', async () => {
+    const install = await tempDir();
+    const backendDir = join(install, 'backends', 'aliasmode');
+    const older = join(backendDir, '159.0.8154.9', 'chromium');
+    const newer = join(backendDir, '159.0.8154.34', 'chromium');
+    const fakeDir = join(backendDir, '999.0.0.0', 'chromium');
+    await mkdir(join(older, '..'), { recursive: true });
+    await mkdir(join(newer, '..'), { recursive: true });
+    await mkdir(fakeDir, { recursive: true });
+    await writeFile(older, '#!/bin/sh\necho "Chromium 159.0.8154.9"\n');
+    await writeFile(newer, '#!/bin/sh\necho "Chromium 159.0.8154.34"\n');
+    await chmod(older, 0o755);
+    await chmod(newer, 0o755);
+    await writeFile(join(backendDir, 'current.json'), JSON.stringify({ executable: join(backendDir, 'missing'), version: '1.0.0.0' }));
+    process.env.CLOAK_AGENT_INSTALL_DIR = install;
+    const identity = resolveAliasMode();
+    expect(identity.executable.endsWith(join('159.0.8154.34', 'chromium'))).toBe(true);
+    expect(identity.version).toBe('159.0.8154.34');
+  });
+
+  it.skipIf(!aliasmodeSupported() || process.platform === 'win32')('does not inherit receipt version for an explicit override', async () => {
+    const install = await tempDir();
+    const backendDir = join(install, 'backends', 'aliasmode');
+    const custom = join(install, 'custom-chromium');
+    await mkdir(backendDir, { recursive: true });
+    await writeFile(join(backendDir, 'current.json'), JSON.stringify({ executable: join(backendDir, 'missing'), version: '150.0.0.0' }));
+    await writeFile(custom, '#!/bin/sh\nexit 1\n');
+    await chmod(custom, 0o755);
+    process.env.CLOAK_AGENT_INSTALL_DIR = install;
+    const identity = resolveAliasMode(custom);
+    expect(identity.version).toBeUndefined();
   });
 });
 
@@ -201,5 +237,14 @@ describe('profile storage', () => {
     const record = JSON.parse(await readFile(lock.path, 'utf8')) as { pid: number };
     expect(record.pid).toBe(process.pid);
     await lock.release();
+  });
+
+  it.skipIf(!aliasmodeSupported())('does not leave an empty profile directory after a failed launch', async () => {
+    const install = await tempDir();
+    process.env.CLOAK_AGENT_INSTALL_DIR = install;
+    const manager = new BrowserManager();
+    await expect(manager.launch({ backend: 'aliasmode', profile: 'missing-build' }))
+      .rejects.toThrow(/not installed/);
+    expect(detectProfileBackend('missing-build')).toBeUndefined();
   });
 });

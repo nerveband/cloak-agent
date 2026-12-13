@@ -170,7 +170,7 @@ function looksLikeHTTP(data: Buffer): boolean {
 // Actions that don't require a running browser
 // ---------------------------------------------------------------------------
 
-const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_list', 'runtime_status',
+const NO_BROWSER_ACTIONS = new Set(['launch', 'close', 'schema', 'profile_create', 'profile_list', 'runtime_status',
   'stealth_binary', 'stealth_license',
   'state_list', 'state_show', 'state_rename', 'state_clear', 'state_clean', 'har_stop',
   'flow_list', 'flow_steps', 'flow_save', 'session_info', 'stream_enable', 'stream_disable', 'stream_status', 'webmcp_cancel', 'webmcp_result',
@@ -190,7 +190,13 @@ function buildAutoLaunchOptions(): Record<string, unknown> {
     opts.backend = process.env.CLOAK_AGENT_BACKEND;
   }
   if (process.env.CLOAK_AGENT_EXECUTABLE_PATH) {
-    opts.executablePath = process.env.CLOAK_AGENT_EXECUTABLE_PATH;
+    opts.cloakbrowserPath = process.env.CLOAK_AGENT_EXECUTABLE_PATH;
+  }
+  if (process.env.CLOAK_AGENT_ALIASMODE_PATH) {
+    opts.aliasmodePath = process.env.CLOAK_AGENT_ALIASMODE_PATH;
+  }
+  if (process.env.CLOAK_AGENT_APOSTATE_PATH) {
+    opts.apostatePath = process.env.CLOAK_AGENT_APOSTATE_PATH;
   }
   if (process.env.CLOAK_AGENT_PROXY) {
     const proxyObj: Record<string, string> = { server: process.env.CLOAK_AGENT_PROXY };
@@ -305,12 +311,13 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
         browserManager.allowedDomains = policy.domains;
         needsRestrictedRelaunch = false;
         if (!browserManager.isLaunched() && !NO_BROWSER_ACTIONS.has(command.action)) {
-          const requested = 'backend' in command || 'executablePath' in command
-            ? {
-                ...('backend' in command && command.backend ? { backend: command.backend } : {}),
-                ...('executablePath' in command && command.executablePath ? { executablePath: command.executablePath } : {}),
-              }
-            : {};
+          const requested: Record<string, unknown> = {};
+          if ('backend' in command && command.backend) requested.backend = command.backend;
+          if ('executablePath' in command && command.executablePath) requested.executablePath = command.executablePath;
+          if ('aliasmodePath' in command && command.aliasmodePath) requested.aliasmodePath = command.aliasmodePath;
+          if ('apostatePath' in command && command.apostatePath) requested.apostatePath = command.apostatePath;
+          if ('cloakbrowserPath' in command && command.cloakbrowserPath) requested.cloakbrowserPath = command.cloakbrowserPath;
+          if ('headless' in command && command.headless !== undefined) requested.headless = command.headless;
           const launch = parseCommand(JSON.stringify({ ...buildAutoLaunchOptions(),
             ...browserManager.getLastLaunchOptions(), ...requested, id: command.id, action: 'launch' }));
           if (!launch.ok) return errorResponse(command.id, launch.error);
@@ -472,12 +479,14 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
   // Catch-all handlers
   process.on('uncaughtException', (err) => {
     console.error('[cloak-agent] uncaughtException:', err);
+    browserManager.releaseProfileLockSync();
     cleanupSocket(session);
     process.exit(1);
   });
 
   process.on('unhandledRejection', (reason) => {
     console.error('[cloak-agent] unhandledRejection:', reason);
+    browserManager.releaseProfileLockSync();
     cleanupSocket(session);
     process.exit(1);
   });

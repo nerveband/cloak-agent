@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.1 (2026-12-13)
+
+- Enable the Chromium sandbox (`chromiumSandbox: true`) and match CloakBrowser
+  Playwright default-arg exclusions on AliasMode launches, including removing
+  `--disable-extensions` when extensions are passed.
+- Apply WebRTC/QUIC privacy flags (`browserPrivacyArgs`), `--disable-background-networking`,
+  sandbox enforcement, and context-settings replay across relaunches on Apostate,
+  allow Tailgate's internal `<-loopback>` bypass on Apostate, and preserve
+  `allowedDomains` service-worker blocking and launch context options in isolated
+  windows on alternate backends.
+- Fix `cloak-agent doctor` to respect `CLOAK_AGENT_INSTALL_DIR`, auto-discover
+  extracted AliasMode builds without `current.json` (and fall back when a receipt
+  is stale), and report cached Apostate binary paths and installation state.
+- Keep `CLOAK_AGENT_EXECUTABLE_PATH`, `CLOAK_AGENT_ALIASMODE_PATH`, and
+  `CLOAK_AGENT_APOSTATE_PATH` isolated per engine during default and `auto`
+  launches, add Windows `.exe` discovery and natural version sorting for AliasMode,
+  and forward `--headed` on `open`/`navigate` to warm daemons.
+- Fix `profile create` and `profile list`: accept `--backend <name>` in addition
+  to `--backend=<name>`, avoid auto-launching a browser for `profile create`,
+  respect `CLOAK_AGENT_BACKEND` and `CLOAK_AGENT_INSTALL_DIR`, include all
+  backends in `profile list` and `--count`, validate profile names, and avoid
+  leaving empty profile directories after failed launches.
+- Make `daemon stop` and `daemon restart` send `SIGTERM` before `SIGKILL` so
+  transient profile directories, profile locks, and `.stream` files clean up
+  gracefully; automatically recycle idle version-mismatched daemons while leaving
+  active sessions untouched; reset `effectiveBackend` on `close()`; and align CLI
+  help text and `skills/SKILL.md` with the v0.9 default backend order.
+
 ## 0.9.0 (2026-12-11)
 
 - Prefer AliasMode for new sessions when it is installed, then Apostate where

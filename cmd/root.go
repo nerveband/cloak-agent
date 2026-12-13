@@ -12,13 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nerveband/cloak-agent/cmd/update"
 )
 
-var Version = "0.9.0"
+var Version = "0.9.1"
 
 func Execute(args []string) error {
 	if handled, err := dispatchInstalled(args); handled || err != nil {
@@ -410,7 +413,7 @@ func applyGlobalCommandFlags(command map[string]interface{}, flags GlobalFlags) 
 	if flags.Annotate && action == "screenshot" {
 		command["annotate"] = true
 	}
-	if flags.Headed && action == "launch" {
+	if flags.Headed && (action == "launch" || action == "navigate") {
 		command["headless"] = false
 	}
 	if action == "launch" {
@@ -716,6 +719,10 @@ func handleDoctor(flags GlobalFlags) error {
 		streamPort = strings.TrimSpace(string(raw))
 	}
 	runtimeStatus, runtimeStatusErr := queryRuntimeStatus(flags.Session)
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		homeDir = os.Getenv("HOME")
+	}
 	data := map[string]interface{}{
 		"version":             Version,
 		"appDir":              GetAppDir(),
@@ -733,7 +740,7 @@ func handleDoctor(flags GlobalFlags) error {
 		"daemonVersion":       daemonVersion,
 		"npm":                 npmPath,
 		"npx":                 npxPath,
-		"cloakBrowserCache":   filepath.Join(os.Getenv("HOME"), ".cloakbrowser"),
+		"cloakBrowserCache":   filepath.Join(homeDir, ".cloakbrowser"),
 		"cloakBrowserWrapper": cloakBrowserVersion,
 		"backendPreference":   strings.TrimSpace(os.Getenv("CLOAK_AGENT_BACKEND")),
 		"backends":            backendDoctorData(),
@@ -761,25 +768,211 @@ func handleDoctor(flags GlobalFlags) error {
 }
 
 func backendDoctorData() map[string]interface{} {
-	home := os.Getenv("HOME")
-	aliasMode := os.Getenv("CLOAK_AGENT_ALIASMODE_PATH")
+	appDir := GetAppDir()
+	aliasMode := strings.TrimSpace(os.Getenv("CLOAK_AGENT_ALIASMODE_PATH"))
 	if aliasMode == "" {
-		receipt := filepath.Join(home, ".cloak-agent", "backends", "aliasmode", "current.json")
+		receipt := filepath.Join(appDir, "backends", "aliasmode", "current.json")
 		if raw, err := os.ReadFile(receipt); err == nil {
 			var data struct {
 				Executable string `json:"executable"`
 				Version    string `json:"version"`
 			}
-			if json.Unmarshal(raw, &data) == nil {
+			if json.Unmarshal(raw, &data) == nil && isExecutableFile(data.Executable) {
 				aliasMode = data.Executable
 			}
 		}
+		if aliasMode == "" {
+			aliasMode = findExtractedBackendExecutable(filepath.Join(appDir, "backends", "aliasmode"), aliasModeBinaryNames)
+		}
 	}
-	apostate := os.Getenv("CLOAK_AGENT_APOSTATE_PATH")
+	apostate := strings.TrimSpace(os.Getenv("CLOAK_AGENT_APOSTATE_PATH"))
+	if apostate == "" {
+		apostate = strings.TrimSpace(os.Getenv("APOSTATE_BINARY"))
+	}
+	if apostate == "" {
+		apostate = findExtractedBackendExecutable(apostateCacheDir(), apostateBinaryNames)
+	}
+	sdkInstalled := apostateSDKInstalled()
+	apostateBinaryInstalled := isExecutableFile(apostate)
 	return map[string]interface{}{
-		"aliasmode": map[string]interface{}{"path": aliasMode, "installed": fileExists(aliasMode)},
-		"apostate":  map[string]interface{}{"path": apostate, "installed": fileExists(apostate) || apostateSDKInstalled()},
+		"aliasmode": map[string]interface{}{
+			"path":      aliasMode,
+			"installed": isExecutableFile(aliasMode),
+		},
+		"apostate": map[string]interface{}{
+			"path":            apostate,
+			"installed":       apostateBinaryInstalled || sdkInstalled,
+			"binaryInstalled": apostateBinaryInstalled,
+			"sdkInstalled":    sdkInstalled,
+		},
 	}
+}
+
+var aliasModeBinaryNames = []string{
+	"AliasMode Chromium", "AliasMode-Chromium", "Chromium", "chrome", "chromium", "aliasmode-chromium",
+	"AliasMode Chromium.exe", "AliasMode-Chromium.exe", "Chromium.exe", "chrome.exe", "chromium.exe", "aliasmode-chromium.exe",
+}
+
+var apostateBinaryNames = []string{
+	"Chromium", "chrome", "chromium", "Chromium.exe", "chrome.exe", "chromium.exe",
+}
+
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	return info.Mode()&0o111 != 0
+}
+
+func apostateCacheDir() string {
+	if dir := strings.TrimSpace(os.Getenv("APOSTATE_CACHE_DIR")); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		home = os.Getenv("HOME")
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Caches", "apostate")
+	case "windows":
+		base := os.Getenv("LOCALAPPDATA")
+		if base == "" {
+			base = os.Getenv("TEMP")
+		}
+		if base == "" {
+			base = home
+		}
+		return filepath.Join(base, "apostate", "cache")
+	default:
+		base := os.Getenv("XDG_CACHE_HOME")
+		if base == "" {
+			base = filepath.Join(home, ".cache")
+		}
+		return filepath.Join(base, "apostate")
+	}
+}
+
+func findExtractedBackendExecutable(root string, names []string) string {
+	if root == "" {
+		return ""
+	}
+	nameSet := make(map[string]bool, len(names))
+	for _, n := range names {
+		nameSet[n] = true
+	}
+	var candidates []string
+	var collect func(dir string, depth int)
+	collect = func(dir string, depth int) {
+		if depth > 5 {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			full := filepath.Join(dir, entry.Name())
+			if !entry.IsDir() {
+				if nameSet[entry.Name()] {
+					candidates = append(candidates, full)
+				}
+				continue
+			}
+			if macEntries, macErr := os.ReadDir(filepath.Join(full, "Contents", "MacOS")); macErr == nil {
+				for _, macEntry := range macEntries {
+					if !macEntry.IsDir() && nameSet[macEntry.Name()] {
+						candidates = append(candidates, filepath.Join(full, "Contents", "MacOS", macEntry.Name()))
+					}
+				}
+			}
+			if !strings.HasSuffix(entry.Name(), ".app") {
+				collect(full, depth+1)
+			}
+		}
+	}
+	collect(root, 0)
+	for _, base := range []string{filepath.Join(root, "current"), root} {
+		if entries, err := os.ReadDir(base); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() && nameSet[entry.Name()] {
+					candidates = append(candidates, filepath.Join(base, entry.Name()))
+				}
+			}
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return compareNatural(candidates[i], candidates[j]) > 0
+	})
+	seen := make(map[string]bool, len(candidates))
+	for _, candidate := range candidates {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		if isExecutableFile(candidate) {
+			if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+				return resolved
+			}
+			return candidate
+		}
+	}
+	return ""
+}
+
+func compareNatural(a, b string) int {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		da := a[ia] >= '0' && a[ia] <= '9'
+		db := b[ib] >= '0' && b[ib] <= '9'
+		if da && db {
+			ja, jb := ia, ib
+			for ja < len(a) && a[ja] >= '0' && a[ja] <= '9' {
+				ja++
+			}
+			for jb < len(b) && b[jb] >= '0' && b[jb] <= '9' {
+				jb++
+			}
+			na, errA := strconv.ParseUint(a[ia:ja], 10, 64)
+			nb, errB := strconv.ParseUint(b[ib:jb], 10, 64)
+			if errA == nil && errB == nil && na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			if a[ia:ja] != b[ib:jb] {
+				if a[ia:ja] < b[ib:jb] {
+					return -1
+				}
+				return 1
+			}
+			ia, ib = ja, jb
+			continue
+		}
+		if a[ia] != b[ib] {
+			if a[ia] < b[ib] {
+				return -1
+			}
+			return 1
+		}
+		ia++
+		ib++
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 func apostateSDKInstalled() bool {
@@ -923,7 +1116,7 @@ Tailgate routing:
 Stealth (cloak-agent exclusive):
   stealth status                 Run bot detection tests
   fingerprint rotate [--seed N]  New browser fingerprint
-  profile create <name>          Create persistent profile (--backend=<name>)
+  profile create <name>          Create persistent profile (--backend <name>)
   profile list                   List profiles
 
 Schema (for AI agents):
@@ -967,7 +1160,7 @@ Exit codes:
   0 success, 64 validation/input, 69 daemon/browser/network, 70 timeout, 1 internal/command failure
 
 Launch flags:
-  --backend <name>               cloakbrowser (default), aliasmode, apostate, or auto
+  --backend <name>               aliasmode (default when installed), apostate, cloakbrowser, or auto
   --profile <name|path>          Named profile or dedicated profile directory
   --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
   --proxy-bypass <hosts>         Comma-separated proxy exclusions

@@ -74,7 +74,7 @@ same order and falls back when AliasMode is missing. `launch` responses and
 ```bash
 cloak-agent launch https://example.com --backend aliasmode
 CLOAK_AGENT_BACKEND=apostate cloak-agent open https://example.com
-cloak-agent profile create shop --backend=aliasmode
+cloak-agent profile create shop --backend aliasmode
 ```
 
 AliasMode is discovered under `~/.cloak-agent/backends/aliasmode`; set

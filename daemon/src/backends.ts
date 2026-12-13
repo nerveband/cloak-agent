@@ -151,7 +151,7 @@ export function assertBackendOptions(backend: Backend, options: BrowserLaunchOpt
   }
   if (backend === 'apostate') {
     if (options.contextOptions && Object.keys(options.contextOptions).some(key => key !== 'serviceWorkers')) rejected.push('--context-options');
-    if (typeof options.proxy === 'object' && options.proxy?.bypass) rejected.push('--proxy-bypass');
+    if (typeof options.proxy === 'object' && options.proxy?.bypass && options.proxy.bypass !== '<-loopback>') rejected.push('--proxy-bypass');
   }
   if (rejected.length > 0) {
     throw new Error(`The ${backend} backend does not support: ${rejected.join(', ')}. Remove these options or use --backend cloakbrowser.`);
@@ -193,7 +193,20 @@ function readAliasModeReceipt(): AliasModeReceipt | undefined {
   }
 }
 
-const ALIASMODE_BINARIES = ['AliasMode Chromium', 'AliasMode-Chromium', 'Chromium', 'chrome', 'chromium', 'aliasmode-chromium'];
+const ALIASMODE_BINARIES = [
+  'AliasMode Chromium', 'AliasMode-Chromium', 'Chromium', 'chrome', 'chromium', 'aliasmode-chromium',
+  'AliasMode Chromium.exe', 'AliasMode-Chromium.exe', 'Chromium.exe', 'chrome.exe', 'chromium.exe', 'aliasmode-chromium.exe',
+];
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    if (!fs.statSync(candidate).isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function findAliasModeExecutable(root: string): string | undefined {
   const candidates: string[] = [];
@@ -209,21 +222,37 @@ function findAliasModeExecutable(root: string): string | undefined {
       const path = join(dir, entry.name);
       if (entry.isFile() && ALIASMODE_BINARIES.includes(entry.name)) candidates.push(path);
       if (entry.isDirectory()) {
-        for (const name of ALIASMODE_BINARIES) candidates.push(join(path, 'Contents', 'MacOS', name));
-        collect(path, depth + 1);
+        try {
+          for (const macEntry of fs.readdirSync(join(path, 'Contents', 'MacOS'), { withFileTypes: true })) {
+            if (macEntry.isFile() && ALIASMODE_BINARIES.includes(macEntry.name)) {
+              candidates.push(join(path, 'Contents', 'MacOS', macEntry.name));
+            }
+          }
+        } catch {
+          // not a macOS bundle
+        }
+        if (!entry.name.endsWith('.app')) collect(path, depth + 1);
       }
     }
   };
   collect(root, 0);
   for (const base of [join(root, 'current'), root]) {
-    for (const name of ALIASMODE_BINARIES) candidates.push(join(base, name));
-  }
-  for (const candidate of candidates.sort().reverse()) {
     try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return fs.realpathSync(candidate);
+      for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+        if (entry.isFile() && ALIASMODE_BINARIES.includes(entry.name)) candidates.push(join(base, entry.name));
+      }
     } catch {
-      // keep looking
+      // directory absent
+    }
+  }
+  const unique = [...new Set(candidates)].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  for (const candidate of unique) {
+    if (isExecutableFile(candidate)) {
+      try {
+        return fs.realpathSync(candidate);
+      } catch {
+        // keep looking
+      }
     }
   }
   return undefined;
@@ -238,15 +267,25 @@ export function resolveAliasMode(explicit?: string): BackendIdentity {
   if (!aliasmodeSupported()) {
     throw new Error(`AliasMode Chromium publishes no build for ${hostPlatform()}/${hostArch()}. Use --backend apostate on Linux ARM64, or pass a custom executable.`);
   }
+  const override = explicit ?? process.env.CLOAK_AGENT_ALIASMODE_PATH;
   const receipt = readAliasModeReceipt();
-  const configured = explicit ?? process.env.CLOAK_AGENT_ALIASMODE_PATH ?? receipt?.executable;
-  const executable = configured
-    ? executableOrThrow(configured, 'AliasMode Chromium')
-    : findAliasModeExecutable(join(installDir(), 'backends', 'aliasmode'));
+  let executable: string | undefined;
+  let fromReceipt = false;
+  if (override) {
+    executable = executableOrThrow(override, 'AliasMode Chromium');
+  } else {
+    if (receipt?.executable && isExecutableFile(receipt.executable)) {
+      executable = executableOrThrow(receipt.executable, 'AliasMode Chromium');
+      fromReceipt = true;
+    }
+    if (!executable) {
+      executable = findAliasModeExecutable(join(installDir(), 'backends', 'aliasmode'));
+    }
+  }
   if (!executable) {
     throw new Error('AliasMode Chromium is not installed. Download a build from https://github.com/aliasmode/aliasmode-chromium/releases, verify SHA256SUMS.txt, then set CLOAK_AGENT_ALIASMODE_PATH or write backends/aliasmode/current.json with {"executable": "..."}.');
   }
-  let version = receipt?.version;
+  let version = fromReceipt ? receipt?.version : undefined;
   try {
     version = parseChromiumVersion(execFileSync(executable, ['--version'], { encoding: 'utf8', timeout: 10_000 })) ?? version;
   } catch {

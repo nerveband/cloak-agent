@@ -765,7 +765,7 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 	// Execute. Every other browser action must be preceded by a route-aware
 	// launch/recovery check, including snapshot/click/evaluate after a daemon
 	// restart.
-	if action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
+	if action == "close" || action == "schema" || action == "profile_create" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
 		return nil
 	}
 	profile, _ := command["profile"].(string)
@@ -858,6 +858,7 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 	if profile != "" {
 		launch["profile"] = profile
 	}
+	applyBackendEnvironment(launch)
 	raw, _ := json.Marshal(launch)
 	respRaw, err := SendCommand(flags.Session, raw, defaultTimeout)
 	if err != nil {
@@ -930,7 +931,7 @@ func commitDirectLaunchProfile(session, profile string) error {
 }
 
 func ensureDirectProfileLaunch(session string, flags GlobalFlags, action string) error {
-	if action == "launch" || action == "close" || action == "schema" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
+	if action == "launch" || action == "close" || action == "schema" || action == "profile_create" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
 		return nil
 	}
 	profile, err := readDirectLaunchProfile(session)
@@ -944,6 +945,7 @@ func ensureDirectProfileLaunch(session string, flags GlobalFlags, action string)
 		return nil
 	}
 	launch := map[string]interface{}{"id": generateID(), "action": "launch", "profile": profile}
+	applyBackendEnvironment(launch)
 	raw, _ := json.Marshal(launch)
 	respRaw, err := SendCommand(session, raw, defaultTimeout)
 	if err != nil {
