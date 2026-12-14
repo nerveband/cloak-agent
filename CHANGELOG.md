@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 (2026-12-14)
+
+- Enable automatic updates on macOS with `./scripts/auto-upgrade-macos.sh enable`
+  from the extracted release. The job checks GitHub at login and every six hours.
+- Test each new daemon in a separate session. If the check fails, pause automatic
+  updates and attempt to restore the previous version. Active sessions keep running.
+
 ## 0.10.0 (2026-12-14)
 
 - Use `--wait-lock 30s` on launch or open to wait for a local profile writer.

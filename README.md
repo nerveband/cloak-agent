@@ -159,8 +159,15 @@ cloak-agent rollback         # Go back one release
 cloak-agent version
 ```
 
-For a managed macOS install, run `./scripts/auto-upgrade-macos.sh enable`
-from the source checkout to check GitHub Releases at login and every six hours
+Automatic updates are optional on macOS. After installing in the default
+`~/.cloak-agent` directory, run this from the extracted release or source checkout.
+
+```bash
+./scripts/auto-upgrade-macos.sh enable
+```
+
+The updater copies itself into the installation directory. You can then remove
+the extracted archive. It checks GitHub Releases at login and every six hours
 while logged in and awake. The job uses `cloak-agent upgrade`. Running sessions
 keep their original daemon. After an upgrade, the job checks the new daemon
 in a separate session. If that check fails, it pauses future upgrades and

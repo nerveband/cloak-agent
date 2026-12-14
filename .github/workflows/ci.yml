@@ -109,6 +109,9 @@ jobs:
           sha256sum --check checksums.txt
           tar -tzf cloak-agent_linux_amd64.tar.gz | grep -qx daemon/dist/daemon.js
           tar -tzf cloak-agent_darwin_arm64.tar.gz | grep -qx daemon/package-lock.json
+          for archive in cloak-agent_darwin_*.tar.gz; do
+            tar -xOf "$archive" scripts/auto-upgrade-macos.sh | cmp - ../scripts/auto-upgrade-macos.sh
+          done
           unzip -Z1 cloak-agent_windows_amd64.zip | grep -qx daemon/dist/daemon.js
           unzip -Z1 cloak-agent_windows_amd64.zip | grep -qx scripts/install.ps1
       - uses: actions/upload-artifact@v7.0.2
