@@ -92,6 +92,8 @@ const launch = z.object({
   proxy: proxySchema.optional(),
   proxyBypass: z.string().optional(),
   profile: z.string().optional(),
+  profileReadonly: z.boolean().optional(),
+  waitLockMs: z.number().int().min(0).max(2147483647).optional(),
   userDataDir: z.string().min(1).optional(),
   licenseKey: z.string().min(1).optional(),
   licenseFile: z.string().min(1).optional(),
@@ -570,6 +572,9 @@ export interface ErrorResponse {
   id: string;
   ok: false;
   error: string;
+  code?: string;
+  retryable?: boolean;
+  details?: unknown;
 }
 
 export type Response = SuccessResponse | ErrorResponse;
@@ -604,7 +609,16 @@ export function parseCommand(input: string): ParseResult {
 
   const result = CommandSchema.safeParse(parsed);
   if (result.success) {
-    return { ok: true, command: result.data };
+    const cmd = result.data;
+    if (cmd.action === 'launch') {
+      if (cmd.profileReadonly && (!cmd.profile || cmd.userDataDir || cmd.waitLockMs !== undefined)) {
+        return { ok: false, id: cmd.id, error: '--readonly requires a named profile without --wait-lock or --user-data-dir' };
+      }
+      if (cmd.waitLockMs !== undefined && !cmd.profile && !cmd.userDataDir) {
+        return { ok: false, id: cmd.id, error: '--wait-lock requires a persistent profile' };
+      }
+    }
+    return { ok: true, command: cmd };
   }
 
   // Build a human-friendly error string from Zod issues

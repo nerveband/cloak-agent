@@ -84,6 +84,37 @@ profile accepts one writer. A raw `--user-data-dir` stays on CloakBrowser unless
 you name an engine. Options an engine cannot honor fail before launch with the
 flag name; CloakBrowser-only options require `--backend cloakbrowser`.
 
+### Local profile access
+
+Use a different `--session` for each agent. To refresh a login on a desktop,
+run `cloak-agent --session login launch https://example.com --headed --profile org`
+with the real login URL. Complete any challenges manually, then run
+`cloak-agent --session login close` to flush browser state and release the lock.
+Run `cloak-agent --output json profile list` to see active writers under
+`data.locks`, including profile name, backend, PID, session and start time.
+
+Both `open` with launch flags and `launch` use the `launch` schema.
+
+| Flag | JSON field | Behavior |
+| --- | --- | --- |
+| `--wait-lock <ms\|duration>` | `waitLockMs` | Wait for a named or directory profile. Use whole milliseconds from 0 through 2147483647, or a CLI duration such as `30s` or `1m30s`. |
+| `--readonly` | `profileReadonly` | Requires an existing named `--profile`. Cannot be combined with a directory or lock wait. |
+
+Zero or omitted wait fails immediately on contention. Positive waits poll
+locally without FIFO ordering. The wait budget is added to the CLI socket
+timeout. Expiry exits 70 with `error.code` set to `profile_lock_timeout`,
+`error.retryable` true and `error.details.owner` describing the writer.
+A dead owner's lock is reclaimed on the next write attempt.
+
+Snapshots use local copy-on-write where available and fall back to file
+copies. They skip locks, sockets, symlinks and large caches. They never
+take the writer lock or sync changes back. A live copy can miss recent
+changes or capture files mid-update. Close the writer before copying for
+a consistent login. Close each reader to remove its temporary directory.
+Normal daemon shutdown also removes it. A forced kill can leave sensitive
+temporary files behind. Read-only applies to local profile persistence.
+Requests to a website can still change remote data.
+
 ## Snapshots
 
 The core tool for agents. Returns the page's accessibility tree with element refs.

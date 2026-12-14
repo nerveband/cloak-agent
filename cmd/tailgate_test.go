@@ -275,12 +275,12 @@ func TestTailgateRuntimeDirectoryRejectsPermissiveMode(t *testing.T) {
 
 func TestDirectLaunchProfileDescriptorIsPrivateAndRecoverable(t *testing.T) {
 	t.Setenv("CLOAK_AGENT_SOCKET_DIR", t.TempDir())
-	if err := commitDirectLaunchProfile("direct-descriptor", "customer-profile"); err != nil {
+	if err := commitDirectLaunchProfile("direct-descriptor", directLaunchState{Profile: "customer-profile", ProfileReadonly: true}); err != nil {
 		t.Fatal(err)
 	}
 	profile, err := readDirectLaunchProfile("direct-descriptor")
-	if err != nil || profile != "customer-profile" {
-		t.Fatalf("profile descriptor did not recover: %q %v", profile, err)
+	if err != nil || profile.Profile != "customer-profile" || !profile.ProfileReadonly {
+		t.Fatalf("profile descriptor did not recover: %+v %v", profile, err)
 	}
 	info, err := os.Stat(directLaunchStatePath("direct-descriptor"))
 	if err != nil {
@@ -289,7 +289,7 @@ func TestDirectLaunchProfileDescriptorIsPrivateAndRecoverable(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("profile descriptor permissions are unsafe: %v", err)
 	}
-	if err := commitDirectLaunchProfile("direct-descriptor", ""); err != nil {
+	if err := commitDirectLaunchProfile("direct-descriptor", directLaunchState{}); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(directLaunchStatePath("direct-descriptor")) {

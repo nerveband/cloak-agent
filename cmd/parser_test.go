@@ -1297,3 +1297,26 @@ func TestApplyBackendEnvironment(t *testing.T) {
 		t.Fatal("snapshot must not gain a backend")
 	}
 }
+
+func TestProfileConcurrency(t *testing.T) {
+	for _, verb := range []string{"open", "launch"} {
+		for value, want := range map[string]int64{"0": 0, "125": 125, "1.5s": 1500, "1m5s": 65000} {
+			m, err := ParseArgs([]string{verb, "https://example.com", "--profile", "org", "--wait-lock", value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertEq(t, m, "action", "launch")
+			assertEq(t, m, "waitLockMs", want)
+		}
+		m, err := ParseArgs([]string{verb, "--readonly", "--profile", "org"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertEq(t, m, "profileReadonly", true)
+	}
+	for _, args := range []string{"--readonly", "--readonly --profile ./dir", "--profile org --readonly --wait-lock 0", "--wait-lock 1s", "--profile org --wait-lock", "--profile org --wait-lock -2s", "--profile org --wait-lock 1us", "--profile org --wait-lock 2147483648"} {
+		if _, err := ParseArgs(append([]string{"launch"}, strings.Fields(args)...)); err == nil {
+			t.Errorf("accepted %s", args)
+		}
+	}
+}

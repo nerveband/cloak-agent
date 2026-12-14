@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var chromiumArgBoundary = regexp.MustCompile(`,[ \t]*(--)`)
@@ -71,6 +72,22 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 				return nil, fmt.Errorf("--launch-options requires a JSON object")
 			}
 			m["launchOptions"] = options
+		case "--readonly":
+			m["profileReadonly"] = true
+		case "--wait-lock":
+			if i+1 == len(rest) {
+				return nil, fmt.Errorf("--wait-lock requires milliseconds or a duration")
+			}
+			i++
+			value := rest[i]
+			if _, err := strconv.ParseUint(value, 10, 32); err == nil {
+				value += "ms"
+			}
+			d, err := time.ParseDuration(value)
+			if err != nil || d < 0 || d%time.Millisecond != 0 || d.Milliseconds() > 2147483647 {
+				return nil, fmt.Errorf("--wait-lock requires 0 to 2147483647 whole milliseconds or an equivalent duration")
+			}
+			m["waitLockMs"] = d.Milliseconds()
 		case "--profile":
 			if i+1 == len(rest) || strings.HasPrefix(rest[i+1], "--") {
 				return nil, fmt.Errorf("--profile requires a name or path")
@@ -217,6 +234,12 @@ func parseLaunchArgs(rest []string) (map[string]interface{}, error) {
 		}
 	}
 
+	if m["profileReadonly"] == true && (m["profile"] == nil || m["profile"] == "" || m["userDataDir"] != nil || m["waitLockMs"] != nil) {
+		return nil, fmt.Errorf("--readonly requires a named profile without --wait-lock or --user-data-dir")
+	}
+	if m["waitLockMs"] != nil && m["profile"] == nil && m["userDataDir"] == nil {
+		return nil, fmt.Errorf("--wait-lock requires a persistent profile")
+	}
 	return m, nil
 }
 

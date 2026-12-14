@@ -28,6 +28,8 @@ type Response struct {
 	Success bool        `json:"success"`
 	Data    interface{} `json:"data,omitempty"`
 	Error   string      `json:"error,omitempty"`
+	Code    string      `json:"code,omitempty"`
+	Details interface{} `json:"details,omitempty"`
 }
 
 func (r *Response) UnmarshalJSON(data []byte) error {
@@ -424,11 +426,12 @@ func sendCommand(session string, command []byte, timeout time.Duration, recycled
 	var handshake struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			Version      string        `json:"version"`
-			Launched     bool          `json:"launched"`
-			ContextCount int           `json:"contextCount"`
-			Tabs         []interface{} `json:"tabs"`
-			Recording    struct {
+			Version            string        `json:"version"`
+			ProfileConcurrency bool          `json:"profileConcurrency"`
+			Launched           bool          `json:"launched"`
+			ContextCount       int           `json:"contextCount"`
+			Tabs               []interface{} `json:"tabs"`
+			Recording          struct {
 				Active bool `json:"active"`
 			} `json:"recording"`
 		} `json:"data"`
@@ -449,6 +452,15 @@ func sendCommand(session string, command []byte, timeout time.Duration, recycled
 			}
 		}
 		return nil, NewCLIError("daemon_version_mismatch", fmt.Sprintf("session %q uses an incompatible daemon (%s; CLI %s)", session, handshake.Data.Version, Version), "Use a new --session or explicitly restart this session; existing work was not stopped.", false, ExitDaemon)
+	}
+	if !handshake.Data.ProfileConcurrency {
+		var request struct {
+			ProfileReadonly bool   `json:"profileReadonly"`
+			WaitLockMs      *int64 `json:"waitLockMs"`
+		}
+		if json.Unmarshal(command, &request) == nil && (request.ProfileReadonly || request.WaitLockMs != nil) {
+			return nil, NewCLIError("daemon_version_mismatch", "This daemon lacks profile concurrency support.", "Use a fresh session with the updated daemon.", false, ExitDaemon)
+		}
 	}
 	response, err := exchange(command, true)
 	if err != nil {

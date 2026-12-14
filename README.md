@@ -472,6 +472,38 @@ cloak-agent profile create account --backend=aliasmode
 cloak-agent launch https://example.com --backend aliasmode --profile account
 ```
 
+### Parallel client logins
+
+Give each client a separate local profile and each agent a separate session.
+On a machine with a display, sign in once or refresh an expired login.
+
+```bash
+cloak-agent --session login-a launch https://example.com --profile client-a --headed
+# Finish login and any 2FA or CAPTCHA in the window, then save and unlock.
+cloak-agent --session login-a close
+cloak-agent --output json profile list
+```
+
+Use the client's login URL in place of the example. On the same host and OS
+account, agents can now run headlessly with the installed local engine.
+
+```bash
+cloak-agent --session report-a open https://example.com --profile client-a --readonly
+cloak-agent --session audit-a open https://example.com --profile client-a --readonly
+cloak-agent --session writer-b launch --profile client-b --wait-lock 45s
+cloak-agent --session report-a close
+cloak-agent --session audit-a close
+cloak-agent --session writer-b close
+```
+
+A writer fails immediately by default. Use `--wait-lock` to wait for another
+writer to close. `profile list` includes active writers in `locks`.
+Each `--readonly` session gets a disposable copy. Close the writer first for
+a consistent snapshot of recent login changes. Website actions can still
+change the account, and some sites invalidate concurrent logins.
+
+### Proxies
+
 Use a proxy:
 
 ```bash

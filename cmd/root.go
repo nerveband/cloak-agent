@@ -21,7 +21,7 @@ import (
 	"github.com/nerveband/cloak-agent/cmd/update"
 )
 
-var Version = "0.9.1"
+var Version = "0.10.0"
 
 func Execute(args []string) error {
 	if handled, err := dispatchInstalled(args); handled || err != nil {
@@ -230,6 +230,18 @@ func Execute(args []string) error {
 		}
 	}
 
+	if command["action"] == "launch" {
+		var wait int64
+		switch value := command["waitLockMs"].(type) {
+		case int64:
+			wait = value
+		case float64:
+			wait = int64(value)
+		}
+		if wait > 0 && wait <= 2147483647 {
+			timeout += time.Duration(wait) * time.Millisecond
+		}
+	}
 	respBytes, err := SendCommand(flags.Session, jsonBytes, timeout)
 	if err != nil {
 		var cliErr *CLIError
@@ -288,6 +300,11 @@ func Execute(args []string) error {
 			// error; a later doctor/stop still fails closed if it cannot verify it.
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
 		}
+		if resp.Code == "profile_lock_timeout" {
+			failure := NewCLIError(resp.Code, resp.Error, "Close the writer or increase --wait-lock.", true, ExitTimeout)
+			failure.Details = resp.Details
+			return failure
+		}
 		if flags.ContentBoundaries {
 			PrintResponse(resp, flags)
 			return silentExit(ExitInternal)
@@ -301,17 +318,18 @@ func Execute(args []string) error {
 			return fmt.Errorf("tailgate launch succeeded but its recovery state could not be recorded")
 		}
 		state.Profile = pendingTailgateProfile
+		state.ProfileReadonly = command["profileReadonly"] == true
 		if err := commitTailgateLaunch(flags.Session, pendingTailgateRoute, state); err != nil {
 			_ = releaseTailgateSession(flags.Session, pendingTailgateRoute)
 			return fmt.Errorf("tailgate launch succeeded but its recovery state could not be recorded")
 		}
 	}
 	if action, _ := command["action"].(string); action == "launch" && pendingTailgateRoute == "" && !flags.DryRun && pendingConfirmation(resp.Data) == nil {
-		// Direct launches keep only the named profile in a private per-session
+		// Direct launches keep the named profile and access mode in a private per-session
 		// descriptor. Proxy/host material is never persisted here; routed launches
 		// use the separate Tailgate descriptor above.
 		profile, _ := command["profile"].(string)
-		if err := commitDirectLaunchProfile(flags.Session, profile); err != nil {
+		if err := commitDirectLaunchProfile(flags.Session, directLaunchState{Profile: profile, ProfileReadonly: command["profileReadonly"] == true}); err != nil {
 			return fmt.Errorf("direct launch succeeded but its profile state could not be recorded")
 		}
 	}
@@ -1117,7 +1135,7 @@ Stealth (cloak-agent exclusive):
   stealth status                 Run bot detection tests
   fingerprint rotate [--seed N]  New browser fingerprint
   profile create <name>          Create persistent profile (--backend <name>)
-  profile list                   List profiles
+  profile list                   List profiles and active writers
 
 Schema (for AI agents):
   schema                         List all available commands
@@ -1164,6 +1182,8 @@ Launch flags:
   --profile <name|path>          Named profile or dedicated profile directory
   --proxy <url>                  HTTP, HTTPS, or SOCKS proxy server
   --proxy-bypass <hosts>         Comma-separated proxy exclusions
+  --wait-lock <ms|duration>      Wait for a persistent profile writer (e.g. 30s)
+  --readonly                     Use a disposable copy of a named profile
   --user-data-dir <path>         Explicit persistent Chromium profile directory
   --browser-version <version>   Require a matching locally installed build
   --release-channel <name>       stable or preview (preview needs a local executable)

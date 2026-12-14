@@ -33,14 +33,16 @@ type tailgateRoute struct {
 }
 
 type tailgateState struct {
-	Route       string `json:"route"`
-	Port        int    `json:"port"`
-	BrowserPort int    `json:"browserPort,omitempty"`
-	Profile     string `json:"profile,omitempty"`
+	Route           string `json:"route"`
+	Port            int    `json:"port"`
+	BrowserPort     int    `json:"browserPort,omitempty"`
+	Profile         string `json:"profile,omitempty"`
+	ProfileReadonly bool   `json:"profileReadonly,omitempty"`
 }
 
 type directLaunchState struct {
-	Profile string `json:"profile,omitempty"`
+	Profile         string `json:"profile,omitempty"`
+	ProfileReadonly bool   `json:"profileReadonly,omitempty"`
 }
 
 // Windows does not expose POSIX permission bits through os.FileInfo.  The
@@ -600,6 +602,7 @@ func ensureTailgateTunnel(session, name string) (tailgateState, error) {
 		// descriptor is rewritten only after the replacement SOCKS endpoint is
 		// verified.
 		state.Profile = saved.Profile
+		state.ProfileReadonly = saved.ProfileReadonly
 		state.BrowserPort = saved.BrowserPort
 	}
 	if tunnelAlive(route, control) {
@@ -854,7 +857,7 @@ func prepareTailgate(command map[string]interface{}, flags GlobalFlags) error {
 			return nil
 		}
 	}
-	launch := map[string]interface{}{"id": generateID(), "action": "launch", "proxy": proxyConfig}
+	launch := map[string]interface{}{"id": generateID(), "action": "launch", "proxy": proxyConfig, "profileReadonly": state.ProfileReadonly}
 	if profile != "" {
 		launch["profile"] = profile
 	}
@@ -887,31 +890,31 @@ func clearTailgateBinding(session string) error {
 	return nil
 }
 
-func readDirectLaunchProfile(session string) (string, error) {
+func readDirectLaunchProfile(session string) (directLaunchState, error) {
 	if err := checkTailgateDir(); err != nil {
-		return "", err
+		return directLaunchState{}, err
 	}
 	path := directLaunchStatePath(session)
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return "", nil
+		return directLaunchState{}, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || tailgateModeUnsafe(info, 0o077) {
-		return "", fmt.Errorf("direct launch state is unavailable or insecure")
+		return directLaunchState{}, fmt.Errorf("direct launch state is unavailable or insecure")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return directLaunchState{}, err
 	}
 	var state directLaunchState
 	if err := json.Unmarshal(raw, &state); err != nil || validateTailgateProfile(state.Profile) != nil {
-		return "", fmt.Errorf("direct launch state is invalid")
+		return directLaunchState{}, fmt.Errorf("direct launch state is invalid")
 	}
-	return state.Profile, nil
+	return state, nil
 }
 
-func commitDirectLaunchProfile(session, profile string) error {
-	if err := validateTailgateProfile(profile); err != nil {
+func commitDirectLaunchProfile(session string, state directLaunchState) error {
+	if err := validateTailgateProfile(state.Profile); err != nil {
 		return err
 	}
 	lock, err := acquireTailgateSessionLock(session)
@@ -920,13 +923,13 @@ func commitDirectLaunchProfile(session, profile string) error {
 	}
 	defer releaseTailgateSessionLock(lock, session)
 	path := directLaunchStatePath(session)
-	if profile == "" {
+	if state.Profile == "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("failed to clear direct launch state")
 		}
 		return nil
 	}
-	raw, _ := json.Marshal(directLaunchState{Profile: profile})
+	raw, _ := json.Marshal(state)
 	return secureTailgateWrite(path, raw)
 }
 
@@ -934,17 +937,17 @@ func ensureDirectProfileLaunch(session string, flags GlobalFlags, action string)
 	if action == "launch" || action == "close" || action == "schema" || action == "profile_create" || action == "profile_list" || action == "runtime_status" || action == "stealth_binary" || action == "stealth_license" {
 		return nil
 	}
-	profile, err := readDirectLaunchProfile(session)
+	state, err := readDirectLaunchProfile(session)
 	if err != nil {
 		return err
 	}
-	if profile == "" || tailgateBrowserLaunched(session) {
+	if state.Profile == "" || tailgateBrowserLaunched(session) {
 		return nil
 	}
 	if flags.DryRun {
 		return nil
 	}
-	launch := map[string]interface{}{"id": generateID(), "action": "launch", "profile": profile}
+	launch := map[string]interface{}{"id": generateID(), "action": "launch", "profile": state.Profile, "profileReadonly": state.ProfileReadonly}
 	applyBackendEnvironment(launch)
 	raw, _ := json.Marshal(launch)
 	respRaw, err := SendCommand(session, raw, defaultTimeout)
@@ -1138,7 +1141,7 @@ func directRelaunch(session string) error {
 	if err := json.Unmarshal(respRaw, &resp); err != nil || !resp.IsSuccess() {
 		return fmt.Errorf("failed to switch session to direct browser egress")
 	}
-	return commitDirectLaunchProfile(session, "")
+	return commitDirectLaunchProfile(session, directLaunchState{})
 }
 
 func tailgateBrowserLaunched(session string) bool {

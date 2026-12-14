@@ -15,7 +15,8 @@ import type { Command, Response } from './protocol.js';
 import { successResponse, errorResponse, parseCommand, dumpSchema, dumpAllSchemas } from './protocol.js';
 import { BrowserManager } from './browser.js';
 import { toAIFriendlyError, validateFilePath } from './errors.js';
-import { listProfiles, listProfilesByBackend, ensureProfileDir, detectProfileBackend } from './stealth.js';
+import { profileOwner, ProfileLockTimeout } from './profile-lock.js';
+import { getProfileDir, listProfiles, listProfilesByBackend, ensureProfileDir, detectProfileBackend } from './stealth.js';
 import { parseBackend, resolveAliasMode, selectAvailableBackend } from './backends.js';
 import { getSnapshotStats, parseRef, type SnapshotOptions } from './snapshot.js';
 import { annotateScreenshot } from './annotated-screenshot.js';
@@ -1844,7 +1845,7 @@ export async function executeCommand(
 
       case 'runtime_status': {
         if (command.dryRun) return dryRun(id, 'Inspect daemon browser runtime status');
-        return successResponse(id, { ...await browser.getRuntimeStatus(), version: daemonVersion });
+        return successResponse(id, { ...await browser.getRuntimeStatus(), version: daemonVersion, profileConcurrency: true });
       }
 
       // =====================================================================
@@ -1956,7 +1957,15 @@ export async function executeCommand(
       case 'profile_list': {
         if (command.dryRun) return dryRun(id, 'List browser profiles');
         const profiles = listProfiles();
-        return successResponse(id, { profiles, count: profiles.length, byBackend: listProfilesByBackend() });
+        const byBackend = listProfilesByBackend();
+        const locks = [];
+        for (const backend of Object.keys(byBackend) as (keyof typeof byBackend)[]) {
+          for (const name of byBackend[backend]) {
+            const owner = profileOwner(getProfileDir(name, backend));
+            if (owner) locks.push({ name, backend, pid: owner.pid, session: owner.session, startedAt: owner.startedAt });
+          }
+        }
+        return successResponse(id, { profiles, count: profiles.length, byBackend, locks });
       }
 
       default: {
@@ -1968,6 +1977,11 @@ export async function executeCommand(
       }
     }
   } catch (err: unknown) {
+    if (err instanceof ProfileLockTimeout) {
+      const { pid, session, backend, startedAt } = err.owner;
+      return { id, ok: false, error: err.message, code: 'profile_lock_timeout', retryable: true,
+        details: { owner: { pid, session, backend, startedAt } } };
+    }
     const friendly = toAIFriendlyError(err, commandSelector(command));
     return errorResponse(id, friendly.message);
   }

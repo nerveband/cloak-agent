@@ -476,17 +476,17 @@ export async function startDaemon(options?: DaemonOptions): Promise<void> {
   process.on('SIGTERM', onSignal);
   process.on('SIGHUP', onSignal);
 
+  process.once('exit', () => browserManager.releaseProfileResourcesSync());
+
   // Catch-all handlers
   process.on('uncaughtException', (err) => {
     console.error('[cloak-agent] uncaughtException:', err);
-    browserManager.releaseProfileLockSync();
     cleanupSocket(session);
     process.exit(1);
   });
 
   process.on('unhandledRejection', (reason) => {
     console.error('[cloak-agent] unhandledRejection:', reason);
-    browserManager.releaseProfileLockSync();
     cleanupSocket(session);
     process.exit(1);
   });

@@ -3,11 +3,12 @@
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page, Frame, Dialog, Download, Locator, Request, Response as BrowserResponse, Disposable } from 'playwright-core';
 import type { LaunchContextOptions } from 'cloakbrowser';
 import { buildContextOptions, humanizeBrowser } from 'cloakbrowser';
-import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, rmSync } from 'node:fs';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { acquireProfileLock, releaseProfileLockSync, type ProfileLock } from './profile-lock.js';
+import { copyProfile } from './profile-snapshot.js';
+import { acquireProfileLock, type ProfileLock } from './profile-lock.js';
 import {
   apostateExecutable, assertBackendOptions, parseBackend, resolveAliasMode, selectAvailableBackend,
   type Backend, type BackendIdentity, type BackendPreference,
@@ -42,6 +43,8 @@ export interface BrowserLaunchOptions extends StealthOptions {
   enable?: string[];
   webmcp?: boolean;
   profile?: string;
+  profileReadonly?: boolean;
+  waitLockMs?: number;
   viewport?: { width: number; height: number };
   userAgent?: string;
   proxy?: string | { server: string; bypass?: string; username?: string; password?: string };
@@ -219,6 +222,9 @@ export class BrowserManager {
     if (options.caCert && options.clearCaCert) {
       throw new Error('Cannot use --ca-cert with --no-ca-cert');
     }
+    if (options.profileReadonly && (!options.profile || options.waitLockMs !== undefined)) {
+      throw new Error('--readonly requires a named profile without --wait-lock');
+    }
     if (options.profile && options.userDataDir) throw new Error('Choose either a named profile or a user data directory.');
     if (options.caCert && (options.profile || options.userDataDir)) {
       throw new Error('--ca-cert cannot be combined with --profile because isolated CA trust changes the profile NSS environment');
@@ -264,24 +270,23 @@ export class BrowserManager {
 
     let preparedCATrust: PreparedCATrust | null = null;
     let preparedProxy: PreparedProxy | undefined;
-    let profileLock: ProfileLock | undefined;
-    let transientProfileDir: string | undefined;
     let createdProfileDir: string | undefined;
     try {
-      let namedProfileDir: string | undefined;
-      if (options.profile) {
-        const targetDir = getProfileDir(options.profile, backend);
-        const existed = existsSync(targetDir);
-        namedProfileDir = ensureProfileDir(options.profile, backend);
-        if (!existed) createdProfileDir = namedProfileDir;
+      let userDataDir = options.userDataDir;
+      if (options.profile && options.profileReadonly) {
+        const source = getProfileDir(options.profile, backend);
+        userDataDir = this.transientProfileDir = await mkdtemp(join(tmpdir(), 'cloak-agent-readonly-'));
+        await copyProfile(source, userDataDir);
+      } else if (options.profile) {
+        const target = getProfileDir(options.profile, backend);
+        if (!existsSync(target)) createdProfileDir = target;
+        userDataDir = ensureProfileDir(options.profile, backend);
+      } else if (!userDataDir && backend !== 'cloakbrowser') {
+        userDataDir = this.transientProfileDir = await mkdtemp(join(tmpdir(), `cloak-agent-${backend}-`));
       }
-      const userDataDir = options.userDataDir ?? namedProfileDir
-        ?? (backend === 'cloakbrowser' ? undefined : await mkdtemp(join(tmpdir(), `cloak-agent-${backend}-`)));
-      if (!options.userDataDir && !namedProfileDir) transientProfileDir = userDataDir;
-      if (options.userDataDir) await mkdir(options.userDataDir, { recursive: true, mode: 0o700 });
-      if (userDataDir) profileLock = await acquireProfileLock(userDataDir, { backend, session: process.env.CLOAK_AGENT_SESSION });
-      this.profileLock = profileLock;
-      this.transientProfileDir = transientProfileDir;
+      if (userDataDir && !this.transientProfileDir) {
+        this.profileLock = await acquireProfileLock(userDataDir, { backend, session: process.env.CLOAK_AGENT_SESSION }, options.waitLockMs);
+      }
       preparedCATrust = backend === 'cloakbrowser' && options.caCert ? await prepareCATrust(options.caCert) : null;
       const restrictPeers = !!(proxy || domains);
       const headless = options.headless ?? true;
@@ -430,7 +435,8 @@ export class BrowserManager {
     } catch (error) {
       if (this.contexts.length > 0) await this.close({ preserveLaunchOptions: true }).catch(() => {});
       else await this.releaseProfileResources();
-      if (createdProfileDir) await rm(createdProfileDir, { recursive: true, force: true }).catch(() => {});
+      // Only remove empty directories. Another writer may already own the profile.
+      if (createdProfileDir) await rmdir(createdProfileDir).catch(() => {});
       await preparedProxy?.close().catch(() => {});
       await preparedCATrust?.cleanup();
       throw error;
@@ -1257,10 +1263,13 @@ export class BrowserManager {
 
   // ── Teardown ────────────────────────────────────────────────────────────
 
-  releaseProfileLockSync(): void {
+  releaseProfileResourcesSync(): void {
     const lock = this.profileLock;
     this.profileLock = undefined;
-    releaseProfileLockSync(lock);
+    try { lock?.releaseSync(); } catch { /* process exiting */ }
+    if (this.transientProfileDir) {
+      try { rmSync(this.transientProfileDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
   }
 
   private async releaseProfileResources(): Promise<void> {

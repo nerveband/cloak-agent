@@ -75,6 +75,8 @@ export async function buildLaunchOptions(command: LaunchCommand): Promise<Browse
   if (command.cloakbrowserPath) options.cloakbrowserPath = command.cloakbrowserPath;
   if (command.storageState) options.storageState = command.storageState;
   if (command.ignoreHTTPSErrors !== undefined) options.ignoreHTTPSErrors = command.ignoreHTTPSErrors;
+  if (command.profileReadonly !== undefined) options.profileReadonly = command.profileReadonly;
+  if (command.waitLockMs !== undefined) options.waitLockMs = command.waitLockMs;
   if (command.profile) options.profile = command.profile;
   if (command.caCert) options.caCert = command.caCert;
   if (command.clearCaCert !== undefined) options.clearCaCert = command.clearCaCert;

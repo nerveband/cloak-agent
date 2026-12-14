@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (2026-12-14)
+
+- Use `--wait-lock 30s` on launch or open to wait for a local profile writer.
+  Timeouts report the owner, return exit code 70 and allow retries.
+- Run parallel sessions with `--readonly --profile NAME`. Each gets a temporary
+  copy that is discarded on close. Website actions can still affect the account.
+- See active writers in `profile list` and use the documented headed login flow
+  to refresh a client login before opening new snapshots.
+
 ## 0.9.1 (2026-12-13)
 
 - Enable the Chromium sandbox (`chromiumSandbox: true`) and match CloakBrowser
