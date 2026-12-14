@@ -410,6 +410,10 @@ cloak-agent profile list               # List all profiles
 ## Updates
 
 ```bash
+cloak-agent auto-update enable         # Schedule or resume six-hour upgrades
+cloak-agent auto-update status --json  # Inspect scheduler, pause and last check
+cloak-agent auto-update check          # Install a newer release now unless paused
+cloak-agent auto-update disable        # Remove the schedule
 cloak-agent upgrade                    # Verify and install a complete release
 cloak-agent upgrade --repair           # Repair an equal release version
 cloak-agent rollback                   # Select the previous managed release
@@ -418,9 +422,16 @@ cloak-agent version                   # Print selected release version
 ./scripts/uninstall.sh --purge         # Explicitly remove install and user state
 ```
 
+Automatic updates are opt-in for managed installations. The per-user job uses
+launchd on macOS, systemd user timers on Linux and Task Scheduler on Windows.
+Only one schedule is supported per user. Run enable once to migrate the v0.11
+Mac job. Disable before uninstalling or rolling back. A one-time check also
+works without a schedule. An unsuccessful daemon probe pauses future checks
+until you enable again. Network failures retry on the next scheduled run.
+
 Source/archive installs and upgrades share one Go installation engine. They stage
 the executable, compiled daemon, and locked production dependencies; validate matching
-versions; bootstrap the browser; then atomically replace `current.json`.
+versions; probe the candidate daemon in a private session; then atomically replace `current.json`.
 Old release directories and user profiles/config remain untouched. The stable
 bootstrap dispatches to the selected immutable release, independent of the shell cwd.
 An incompatible active daemon is rejected without terminating the session.

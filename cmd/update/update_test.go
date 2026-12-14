@@ -1,150 +1,109 @@
 package update
 
 import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
-	"time"
 )
 
-func TestCheckDevVersion(t *testing.T) {
-	hasUpdate, _, err := Check("dev")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if hasUpdate {
-		t.Error("dev builds should never report updates")
-	}
-}
-
-func TestCheckAsyncDevVersion(t *testing.T) {
-	ch := CheckAsync("dev")
-	result := <-ch
-	if result.Err != nil {
-		t.Fatalf("unexpected error: %v", result.Err)
-	}
-	if result.HasUpdate {
-		t.Error("dev builds should never report updates")
-	}
-}
-
-func TestFormatNoticeNoUpdate(t *testing.T) {
-	result := CheckResult{HasUpdate: false, LatestVersion: "1.0.0"}
-	notice := FormatNotice(result)
-	if notice != "" {
-		t.Errorf("expected empty notice, got %q", notice)
-	}
-}
-
-func TestFormatNoticeWithError(t *testing.T) {
-	result := CheckResult{HasUpdate: true, LatestVersion: "1.0.0", Err: os.ErrNotExist}
-	notice := FormatNotice(result)
-	if notice != "" {
-		t.Errorf("expected empty notice on error, got %q", notice)
-	}
-}
-
-func TestFormatNoticeWithUpdate(t *testing.T) {
-	result := CheckResult{HasUpdate: true, LatestVersion: "2.0.0"}
-	notice := FormatNotice(result)
-	if notice == "" {
-		t.Fatal("expected non-empty notice")
-	}
-	if expected := "2.0.0"; !contains(notice, expected) {
-		t.Errorf("expected notice to contain %q, got %q", expected, notice)
-	}
-	if expected := "cloak-agent upgrade"; !contains(notice, expected) {
-		t.Errorf("expected notice to contain %q, got %q", expected, notice)
-	}
-}
-
-func TestCacheIsScopedToCurrentVersion(t *testing.T) {
-	now := time.Now()
-	cache := &Cache{
-		LastCheck:      now.Add(-time.Hour),
-		CurrentVersion: "0.3.1",
-		LatestVersion:  "0.4.2",
-		UpdateRequired: true,
-	}
-	if cacheIsFreshForVersion(cache, "0.4.2", now) {
-		t.Fatal("cache from an older installed version must not be reused")
-	}
-	if !cacheIsFreshForVersion(cache, "0.3.1", now) {
-		t.Fatal("cache should remain valid for the version that produced it")
-	}
-}
-
-func TestCacheFilePermissions(t *testing.T) {
-	t.Setenv("CLOAK_AGENT_INSTALL_DIR", t.TempDir())
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows file permissions are controlled by ACLs, not Unix mode bits")
-	}
-
-	// Save a cache and check that the file is 0600
-	cache := Cache{
-		LastCheck:      time.Now(),
-		LatestVersion:  "1.0.0",
-		UpdateRequired: false,
-	}
-	err := saveCache(cache)
-	if err != nil {
-		t.Fatalf("failed to save cache: %v", err)
-	}
-
-	path, err := cachePath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	perm := info.Mode().Perm()
-	if perm != 0600 {
-		t.Errorf("expected cache file permissions 0600, got %04o", perm)
-	}
-}
-
-func TestShouldCheckUpdates(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
+func TestAutoUpdateCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		failure         error
+		changed, paused bool
 	}{
-		{"empty", []string{}, false},
-		{"version", []string{"version"}, false},
-		{"upgrade", []string{"upgrade"}, false},
-		{"help flag", []string{"--help"}, false},
-		{"h flag", []string{"-h"}, false},
-		{"help cmd", []string{"help"}, false},
-		{"install", []string{"install"}, false},
-		{"version flag", []string{"--version"}, false},
-		{"v flag", []string{"-v"}, false},
-		{"json flag", []string{"open", "https://example.com", "--json"}, false},
-		{"normal command", []string{"open", "https://example.com"}, true},
-		{"snapshot", []string{"snapshot", "-i"}, true},
-		{"click", []string{"click", "@e1"}, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ShouldCheckUpdates(tt.args)
-			if got != tt.want {
-				t.Errorf("shouldCheckUpdates(%v) = %v, want %v", tt.args, got, tt.want)
+		{"unchanged", nil, false, false}, {"new release", nil, true, false},
+		{"network failure", errors.New("offline"), false, false},
+		{"probe failed", fmt.Errorf("%w: failed", errProbe), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			status, err := checkRelease(root, AutoStatus{Version: "1.0.0"}, func(version string, repair bool) (string, bool, error) {
+				if repair || version != "1.0.0" {
+					t.Fatal("unexpected upgrade parameters")
+				}
+				return "1.1.0", tc.changed, tc.failure
+			})
+			if !errors.Is(err, tc.failure) || status.Paused != tc.paused || status.LastCheck == "" || (status.Version == "1.1.0") != tc.changed {
+				t.Fatalf("%+v %v", status, err)
+			}
+			_, err = os.Stat(filepath.Join(root, "auto-upgrade.paused"))
+			if (err == nil) != tc.paused {
+				t.Fatal("wrong pause state")
+			}
+			raw, err := os.ReadFile(filepath.Join(root, "auto-update.json"))
+			var saved AutoStatus
+			if err != nil || json.Unmarshal(raw, &saved) != nil || saved != status {
+				t.Fatal("check record missing or invalid")
 			}
 		})
 	}
 }
 
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(s) > 0 && containsSubstr(s, substr))
+func TestProbeRejectsInvalidResponse(t *testing.T) {
+	t.Setenv("CLOAK_INSTALL_TEST_VERSION", "1.0.0")
+	if err := probeRelease(context.Background(), bundleFixture(t, "1.0.0")); !errors.Is(err, errProbe) {
+		t.Fatalf("unexpected probe: %v", err)
+	}
 }
 
-func containsSubstr(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
+func TestManagedInstallRequired(t *testing.T) {
+	t.Setenv("CLOAK_AGENT_INSTALL_DIR", t.TempDir())
+	for _, action := range []string{"enable", "check", "invalid"} {
+		if _, err := Automatic(action, "1.0.0"); err == nil {
+			t.Fatalf("accepted %s", action)
 		}
 	}
-	return false
+}
+
+func TestMacJob(t *testing.T) {
+	s := schedule{root: "/Users/a & b/.cloak-agent"}
+	content := s.plist("/usr/bin:/a&b")
+	var doc struct {
+		Args     []string `xml:"dict>array>string"`
+		Interval int      `xml:"dict>integer"`
+	}
+	if err := xml.Unmarshal([]byte(content), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Interval != 21600 || strings.Join(doc.Args, " ") != s.binary()+" auto-update check" {
+		t.Fatalf("%+v", doc)
+	}
+}
+
+func TestLinuxTimer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux units")
+	}
+	dir := t.TempDir()
+	s := schedule{root: filepath.Join(dir, "space % test")}
+	binary := s.binary()
+	if err := os.MkdirAll(filepath.Dir(binary), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/bin/true", binary); err != nil {
+		t.Fatal(err)
+	}
+	service := filepath.Join(dir, unit+".service")
+	timer := filepath.Join(dir, unit+".timer")
+	if err := os.WriteFile(service, []byte(s.service("/usr/bin")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(timer, []byte(timerUnit), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exec.LookPath("systemd-analyze"); err != nil {
+		t.Skip("systemd-analyze unavailable")
+	}
+	if out, err := exec.Command("systemd-analyze", "verify", service, timer).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
 }

@@ -75,11 +75,15 @@ func lockInstallation(root string) (func(), error) {
 }
 
 func writeInstallation(root string, state Installation) error {
-	raw, err := json.Marshal(state)
+	return writeJSON(root, "current.json", state)
+}
+
+func writeJSON(root, name string, value any) error {
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(root, ".current-*")
+	file, err := os.CreateTemp(root, "."+name+"-*")
 	if err != nil {
 		return err
 	}
@@ -94,7 +98,7 @@ func writeInstallation(root string, state Installation) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), filepath.Join(root, "current.json"))
+	return os.Rename(file.Name(), filepath.Join(root, name))
 }
 
 func copyFile(source, destination string, mode fs.FileMode) error {
@@ -207,7 +211,7 @@ func bootstrap(ctx context.Context, root string) error {
 	}
 	for _, command := range commands {
 		command.Dir = filepath.Join(root, "daemon")
-		command.Stdout = os.Stdout
+		command.Stdout = os.Stderr
 		command.Stderr = os.Stderr
 		if err := command.Run(); err != nil {
 			return fmt.Errorf("installation bootstrap failed: %w", err)
@@ -218,7 +222,12 @@ func bootstrap(ctx context.Context, root string) error {
 
 // InstallBundle never mutates a live release directory. One pointer activates both components.
 func InstallBundle(ctx context.Context, source, root, expected string) error {
-	return installBundle(ctx, source, root, expected, bootstrap)
+	return installBundle(ctx, source, root, expected, func(ctx context.Context, stage string) error {
+		if err := bootstrap(ctx, stage); err != nil {
+			return err
+		}
+		return probeRelease(ctx, stage)
+	})
 }
 
 func installBundle(ctx context.Context, source, root, expected string, prepare func(context.Context, string) error) error {

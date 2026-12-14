@@ -159,24 +159,30 @@ cloak-agent rollback         # Go back one release
 cloak-agent version
 ```
 
-Automatic updates are optional on macOS. After installing in the default
-`~/.cloak-agent` directory, run this from the extracted release or source checkout.
+### Optional automatic updates
+
+Install cloak-agent first. The same commands work on macOS, Linux and Windows.
 
 ```bash
-./scripts/auto-upgrade-macos.sh enable
+cloak-agent auto-update enable
+cloak-agent auto-update status
+cloak-agent auto-update check    # Check now and install a newer release
+cloak-agent auto-update disable
 ```
 
-The updater copies itself into the installation directory. You can then remove
-the extracted archive. It checks GitHub Releases at login and every six hours
-while logged in and awake. The job uses `cloak-agent upgrade`. Running sessions
-keep their original daemon. After an upgrade, the job checks the new daemon
-in a separate session. If that check fails, it pauses future upgrades and
-attempts to restore the previous release.
+The job checks GitHub Releases every six hours using launchd, a systemd user
+timer or Windows Task Scheduler. It runs under your account while the scheduler
+is available. Linux servers need a running systemd user manager. Keep Node and
+npm available to that account.
 
-Check `~/Library/Logs/com.nerveband.cloak-agent.upgrade.log` for results.
-After resolving a failed check, remove `~/.cloak-agent/auto-upgrade.paused`
-to resume. Before a manual rollback or uninstall, stop automatic updates
-with `~/.cloak-agent/auto-upgrade-macos.sh disable`.
+The updater verifies checksums and tests the staged daemon in a private
+session before switching versions. If the probe fails, your current release
+stays selected and checks pause. Run `auto-update enable` after fixing the issue.
+Existing browser sessions keep their daemon. Disable the schedule before a
+manual rollback or uninstall.
+
+Upgrading from the macOS script in v0.11? Run `cloak-agent auto-update enable`
+once to replace the old job. Normal browser commands no longer check GitHub.
 
 ```bash
 ./scripts/uninstall.sh           # Keep profiles and state

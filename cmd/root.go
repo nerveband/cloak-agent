@@ -21,7 +21,7 @@ import (
 	"github.com/nerveband/cloak-agent/cmd/update"
 )
 
-var Version = "0.11.0"
+var Version = "0.12.0"
 
 func Execute(args []string) error {
 	if handled, err := dispatchInstalled(args); handled || err != nil {
@@ -66,6 +66,24 @@ func Execute(args []string) error {
 		return handleInstall(args[1:])
 	}
 
+	if len(remaining) > 0 && remaining[0] == "auto-update" {
+		if len(remaining) != 2 {
+			return fmt.Errorf("auto-update requires enable, disable, status or check")
+		}
+		if flags.DryRun && remaining[1] != "status" {
+			return fmt.Errorf("auto-update requires an explicit command without --dry-run, use status to inspect")
+		}
+		result, err := update.Automatic(remaining[1], Version)
+		if err != nil {
+			return err
+		}
+		if flags.JSONOutput {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "data": result})
+		}
+		fmt.Println(result)
+		return nil
+	}
+
 	// Handle upgrade subcommand
 	if args[0] == "upgrade" {
 		repair := len(args) == 2 && args[1] == "--repair"
@@ -86,12 +104,6 @@ func Execute(args []string) error {
 	if args[0] == "version" {
 		fmt.Printf("cloak-agent v%s\n", Version)
 		return nil
-	}
-
-	// Start async update check for non-meta commands
-	var updateCh <-chan update.CheckResult
-	if update.ShouldCheckUpdates(args) && !flags.Quiet {
-		updateCh = update.CheckAsync(Version)
 	}
 
 	if len(remaining) == 0 && flags.InputFile == "" && flags.InputMode == "" {
@@ -345,17 +357,6 @@ func Execute(args []string) error {
 		fmt.Printf("Opened DevTools: %s\n", data["url"])
 	} else {
 		PrintResponse(resp, flags)
-	}
-
-	// Show update notice if available (non-blocking)
-	if updateCh != nil {
-		select {
-		case result := <-updateCh:
-			if notice := update.FormatNotice(result); notice != "" {
-				fmt.Fprint(os.Stderr, notice)
-			}
-		default:
-		}
 	}
 
 	return nil
@@ -1143,6 +1144,7 @@ Schema (for AI agents):
 
 Updates:
   install [--from <directory>]   Install a complete executable/daemon bundle
+  auto-update enable|disable|status|check   Manage six-hour background upgrades
   upgrade [--repair]              Verify and install the full latest release
   rollback                       Select the previous managed release
   version                        Print version

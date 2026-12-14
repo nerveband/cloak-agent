@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 (2026-12-14)
+
+- Manage automatic upgrades on macOS, Linux and Windows with
+  `cloak-agent auto-update enable`, `disable`, `status` and `check`.
+- Run `enable` to migrate the previous Mac scheduler. Ordinary commands no
+  longer contact GitHub for update notices.
+- Verify a candidate daemon before activation. A failed probe preserves the
+  selected release and pauses scheduled upgrades. Manual rollback remains available.
+
 ## 0.11.0 (2026-12-14)
 
 - Enable automatic updates on macOS with `./scripts/auto-upgrade-macos.sh enable`

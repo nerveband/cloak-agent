@@ -51,6 +51,25 @@ jobs:
       - name: Build native Go CLI
         run: go build -o ${{ runner.os == 'Windows' && 'cloak-agent.exe' || 'cloak-agent' }} .
 
+      - name: Verify Windows scheduler lifecycle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CLOAK_AGENT_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'cloak scheduler'
+          ./cloak-agent.exe install --from .
+          if ($LASTEXITCODE) { throw 'Install failed' }
+          $cli = Join-Path $env:CLOAK_AGENT_INSTALL_DIR 'bin/cloak-agent.exe'
+          try {
+            & $cli auto-update enable
+            if ($LASTEXITCODE) { throw 'Registration failed' }
+            $status = & $cli auto-update status --json | ConvertFrom-Json
+            if (!$status.data.enabled) { throw 'Task not enabled' }
+          } finally {
+            & $cli auto-update disable
+          }
+          $status = & $cli auto-update status --json | ConvertFrom-Json
+          if (!$status.ok -or $status.data.enabled) { throw 'Task not removed' }
+
   linux-browser-integration:
     name: Linux browser integration
     if: vars.CLOAKBROWSER_CI_ENABLED == 'true'
@@ -109,9 +128,8 @@ jobs:
           sha256sum --check checksums.txt
           tar -tzf cloak-agent_linux_amd64.tar.gz | grep -qx daemon/dist/daemon.js
           tar -tzf cloak-agent_darwin_arm64.tar.gz | grep -qx daemon/package-lock.json
-          for archive in cloak-agent_darwin_*.tar.gz; do
-            tar -xOf "$archive" scripts/auto-upgrade-macos.sh | cmp - ../scripts/auto-upgrade-macos.sh
-          done
+          tar -xzf cloak-agent_linux_amd64.tar.gz cloak-agent
+          ./cloak-agent auto-update status --json | jq -e '.ok and (.data.enabled == false)'
           unzip -Z1 cloak-agent_windows_amd64.zip | grep -qx daemon/dist/daemon.js
           unzip -Z1 cloak-agent_windows_amd64.zip | grep -qx scripts/install.ps1
       - uses: actions/upload-artifact@v7.0.2

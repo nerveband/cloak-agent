@@ -48,7 +48,6 @@ archives:
         dst: daemon
         strip_parent: true
       - scripts/install.sh
-      - scripts/auto-upgrade-macos.sh
       - scripts/uninstall.sh
       - scripts/install.ps1
       - src: skills/*.md
